@@ -1,0 +1,45 @@
+{
+  "rows": [
+    {
+      "env": 0.26,
+      "file": "./docs/art/p4-fill-env-0.26.png",
+      "mean": 116,
+      "p05": 29,
+      "p50": 136,
+      "p95": 215,
+      "clippedPct": 0,
+      "warmRB": 37.2
+    },
+    {
+      "env": 0.34,
+      "file": "./docs/art/p4-fill-env-0.34.png",
+      "mean": 121.7,
+      "p05": 30,
+      "p50": 143,
+      "p95": 220,
+      "clippedPct": 0,
+      "warmRB": 35.5
+    },
+    {
+      "env": 0.42,
+      "file": "./docs/art/p4-fill-env-0.42.png",
+      "mean": 126.9,
+      "p05": 30,
+      "p50": 150,
+      "p95": 224,
+      "clippedPct": 0,
+      "warmRB": 34
+    },
+    {
+      "env": 0.5,
+      "file": "./docs/art/p4-fill-env-0.50.png",
+      "mean": 131.4,
+      "p05": 31,
+      "p50": 155,
+      "p95": 228,
+      "clippedPct": 0,
+      "warmRB": 32.4
+    }
+  ],
+  "errors": []
+}

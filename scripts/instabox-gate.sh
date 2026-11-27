@@ -28,7 +28,10 @@ retry() {
 }
 
 echo "=== $BOX ==="
-retry npx -y instabox resume "$BOX" >/dev/null || { echo "resume failed"; exit 1; }
+# `resume` only revives a *suspended* machine; these boxes spend their idle time
+# `stopped`, where resume fails with operation_conflict. `start` handles both and
+# blocks until the box is running, which is what the exec below needs.
+retry npx -y instabox start "$BOX" >/dev/null || { echo "start failed"; exit 1; }
 
 # Fresh remote dir every run: removes the nesting and the stale-evidence problem.
 retry npx -y instabox exec "$BOX" -- 'rm -rf /data/home/pc-check /data/home/check-out' >/dev/null || { echo "clean failed"; exit 1; }

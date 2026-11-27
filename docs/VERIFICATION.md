@@ -1,8 +1,8 @@
 # Build verification
 
 Every build that is called finished is verified on real hardware before it is pushed
-or deployed. The rule is fixed: **all three Instabox sandboxes** — two PC-class and one
-Android, plus a second Android — on the exact artifact that ships.
+or deployed. The rule is fixed: **both Instabox sandboxes** — one PC-class and one
+Android emulator — on the exact artifact that ships.
 
 `hermes2` was dropped from the gate on 2026-11-26: it is one of the two Creator Studio
 slots, and a slot that exists for a different product cannot be the second opinion on
@@ -12,6 +12,75 @@ this one. The replacement for its "does it reproduce on a second machine" role i
 A green `npm test` is a floor, not a proof. The suite has never once caught a HUD
 overlap or a shelf parked off screen, and both of those shipped in a commit
 titled "fit the shop to portrait width".
+
+## Result of record — 2026-11-27, P4 final (gate plus close-out)
+
+Bundle `index-CwvW07XD.js` (373.16 kB, gzip 112.28), `three-B5ljPr9R.js` unchanged, tip
+`f03a80b`, **307 tests in 34 files**, `tsc --noEmit` clean locally, both boxes building the
+same hashed asset.
+
+| Box | Template | Tests | Layout gate | Draw calls | Tris | Textures | Errors |
+|---|---|---|---|---|---|---|---|
+| `hermes` | `agent-browser` | 307/307 | pass (7 viewports) | phone 93 max / 92.5 avg, desktop 205 max | 13,178 phone | 6.41 MB | 0 |
+| `hermesandroid2` | `android` (14) | — | pass (360×495) | 78 max | 12,430 | — | 0 |
+
+Android frame times p50 133.3 ms / p95 266.7 ms on SwiftShader — directional only, not a
+claim about a real phone GPU. Desktop loop state on the PC box: day 1, ₦145,750, queue 2,
+served 0; the queue had not yet filled when the probe sampled, so this is not the
+forced-six-customer worst case — that one is covered by `rigMerge.ts`'s unit test, not by
+this run.
+
+**The gate is two boxes, not four.** `hermes2` and `cs-render-1` are Creator Studio slots
+(dropped by the 2026-11-26 note above), and `hermesandroid` no longer exists on the account.
+The doc's "three boxes" table was wrong in three ways at once and now reads two. `scripts/
+instabox-gate.sh` also called `instabox resume`, which fails with `operation_conflict` on a
+box that is `stopped` rather than `suspended` — both boxes sat in that state, so the first
+gate attempt of the day failed before building anything. Fixed to `instabox start`, which
+handles both and blocks until the box runs.
+
+**Textures 10.16 → 6.41 MB since the atlas record, cause unattributed.** The count is from
+`scripts/instabox-check.mjs` on the same build that was gated; the delta is recorded as a
+measured fall, not a claimed saving, because no commit between `b5e833b` and `f03a80b`
+declares it. The meter itself is not the explanation: `bde4854` (count each texture once,
+not each binding) precedes both readings.
+
+### Close-out: the grade gap, re-measured on one ruler
+
+The 2026-11-26 section quotes p05 12 for `p4-390-frame-after.png`. That number is not
+reproducible: reading the archived PNG back with a plain sort-based percentile on the same
+interior box gives **p05 29** (mean and p95 do reproduce). The script that produced 12 was
+never committed, so the claim could not be re-derived — the fix is `scripts/frame-stats.mjs`,
+committed with this record, which is now the only ruler any luminance claim in this file may
+use. Interior crop 0.2–0.8 on both axes, which excludes the cutaway's dark margin.
+
+| still | mean | p05 | p50 | p95 | range | clipped | R−B |
+|---|---|---|---|---|---|---|---|
+| before (`1.00 / 0.14`) | 100.2 | 21 | 114 | 199 | 178 | 0 % | 39.1 |
+| shipped (`1.12 / 0.26`) | 115.9 | 29 | 136 | 215 | 186 | 0 % | 37.1 |
+| `ref-B-warm-human` | 118.6 | 44 | 117 | 209 | 165 | 0.01 % | 69.6 |
+| `ref-A-dollhouse` | 125.4 | 24 | 120 | 232 | 208 | 0.01 % | 53.6 |
+
+So the shadow claim was overstated: 29 against 44 is **under half a stop**, not two. The
+larger deltas are midtones (+19 p50, the frame's mids are brighter than the reference) and
+**warmth (37 against 70)** — the frame is grey where the reference is warm.
+
+`scripts/p4-fill-probe.mjs` tests the one unshadowed fill left inside the rig contract
+(ambient is capped at 0.12 and the punctual budget is spent). Result, one still per value,
+same crop:
+
+| `environmentIntensity` | mean | p05 | p50 | p95 | R−B |
+|---|---|---|---|---|---|
+| 0.26 (shipped) | 115.9 | 29 | 136 | 215 | 37.1 |
+| 0.34 | 121.7 | 30 | 143 | 220 | 35.5 |
+| 0.42 | 126.8 | 31 | 149 | 224 | 36.3 |
+| 0.50 | 131.4 | 31 | 155 | 228 | 32.4 |
+
+**Rejected, and the reason is the finding:** a global intensity multiplier cannot fill a
+shadow selectively. It moves p05 by 2 while pushing p50 19 further from the reference and
+taking 4.7 off the warmth. Environment light is already reaching those shadowed surfaces;
+what is missing is a *bounce with a direction*, which the light budget does not have. Both
+remaining deltas — midtone curve and palette warmth — are P5 items, and P4 closes with them
+open on purpose rather than with a grade that matches one number and breaks two.
 
 ## Result of record — 2026-11-26, P4 tasks 4 and 5 (grade and phone composition)
 
@@ -89,22 +158,25 @@ camera or the room changes before trusting `p4-composition.mjs`.
 the room cannot be both fully framed and keep Chris at a readable 46 px. The acceptance
 this task was given is the cue, and the cue passes with 2.3× headroom.
 
-## The three boxes
+## The two boxes
 
 | Sandbox | Template | What it proves |
 |---|---|---|
 | `hermes` | `agent-browser` (4 vCPU / 8 GB) | clean Linux build, unit suite, headless Chromium layout gate, perf probe |
-| `hermesandroid` | `android` (Android 14 emulator) | real Android WebView, touch viewport, touch copy, GPU emulation path |
-| `hermesandroid2` | `android` | the same on a second emulator, so the run reproduces on different silicon |
+| `hermesandroid2` | `android` (Android 14 emulator) | real Android WebView, touch viewport, touch copy, GPU emulation path |
 
-All three build the same bundle. Compare the hashed asset name between boxes before
+`hermes2` and `cs-render-1` are Creator Studio slots and are never used as a second opinion
+on this product; `hermesandroid` no longer exists on the account. Two boxes on the exact
+artifact is the current gate — a third would be a new sandbox, not a spare.
+
+All boxes build the same bundle. Compare the hashed asset name between boxes before
 believing any of them: if `dist/index.html` references a different `assets/index-*.js`
 than the build you inspected locally, you verified something else.
 
 ## PC boxes
 
 ```bash
-instabox resume <box>
+instabox start <box>          # `resume` fails on a stopped box: operation_conflict
 instabox exec <box> -- 'rm -rf /data/home/<repo>-check; mkdir -p /data/home/check-out'
 instabox push <box> "C:/Users/<user>/<repo>" "/data/home/<repo>-check"
 instabox exec --background <box> --cwd '/data/home/<repo>-check' -- '

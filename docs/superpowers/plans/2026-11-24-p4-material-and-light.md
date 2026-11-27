@@ -8,6 +8,14 @@ surface variation across the six families, emissive practicals that match their 
 13 MB of duplicated 512² surface textures consolidated, and a grading A/B against the
 reference stills — all inside phone ≤120 draws / 45 k tris / 24 MB and desktop ≤240 / 120 k.
 
+**State at the end of this plan (2026-11-27):** all six tasks landed and the gate was green on
+both boxes at `f03a80b` — 307 tests, phone 93 draws / 13,178 tris / 6.41 MB textures, desktop
+205, Android 78 / 12,430, 0 errors. The "Result of record — P4 final" section of
+`docs/VERIFICATION.md` carries the numbers and the two deltas P4 deliberately leaves open
+(midtone curve, palette warmth), both P5. `scripts/frame-stats.mjs` is now the only ruler for a
+luminance claim, and `scripts/p4-fill-probe.mjs` records why environment intensity was rejected
+as the shadow fill.
+
 **State at the start of this plan:** first pass landed at `33b66dc` (295 tests, four-box gate
 green, `docs/VERIFICATION.md` 2026-11-24). The sign and the material spec numbers are done.
 What follows is what is left, in the order it should be done.
