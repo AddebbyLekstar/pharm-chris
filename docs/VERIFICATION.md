@@ -13,6 +13,43 @@ A green `npm test` is a floor, not a proof. The suite has never once caught a HU
 overlap or a shelf parked off screen, and both of those shipped in a commit
 titled "fit the shop to portrait width".
 
+## Result of record — 2026-11-28, WebKit/Safari portrait pass (P5)
+
+Engine pass, not a hardware gate: Playwright 1.65 WebKit 2388, iPhone UA, 390×844 at
+DPR 3, against the dev server at tip `4af8164`. Harness:
+`scripts/webkit-portrait-pass.mjs` (committed with this record — the 2026-11-26 p05 12
+did not reproduce because the script that made it was never committed; this one is).
+
+**Boot: clean.** WebGL 2.0 context, one canvas at 780×1688 backing / 390×844 CSS,
+`innerHeight === clientHeight` (no `100vh` overflow), body scroll exactly 390×844, the
+arcade HUD intact (day 1/90, ₦150k, ₦4.2m debt), zero console errors and zero
+pageerrors. The `toDataURL`-on-`preserveDrawingBuffer` risk does **not** reproduce in
+WebKit: every portrait came back with real pixels, 70–104 ms and 8–11 kB each.
+
+**Two defects found — both engine-independent, reproduced in Chromium as well:**
+
+1. **Hijab looks are expression-blind.** 4/4 hijab customers (`cust-008`, `-014`,
+   `-026`, `-047`) return one byte-identical PNG for calm / angry / worried /
+   skeptical. The hijab front edge covers the brow line, so `applyExpression` moves
+   parts that are not in frame. 0/88 non-hijab looks are affected. The dialogue card
+   therefore shows the *same* face for every mood — and 44/44 other looks render four
+   distinct images, so the pipeline itself is sound.
+2. **Every portrait has a 15 px transparent band down the left edge** (5.9 % of 256 px,
+   48/48 looks, coverage 0.9414). The 6×6 backdrop plane sits at a fixed `z` behind the
+   head; a camera at the 45° azimuth throws the frame's left edge past the plane, so
+   those pixels never get a background. On paper the card hides it; over the room it is
+   a black bar.
+
+Verdict: the engine risk is closed, the portrait itself is not. Pass exits 1 until both
+defects are fixed, which is the point of committing it.
+
+Reproduce:
+
+```bash
+npm run dev
+node scripts/webkit-portrait-pass.mjs http://localhost:5173/?debug=1   # exits 1 on the two defects
+```
+
 ## Result of record — 2026-11-27, P4 final (gate plus close-out)
 
 Bundle `index-CwvW07XD.js` (373.16 kB, gzip 112.28), `three-B5ljPr9R.js` unchanged, tip

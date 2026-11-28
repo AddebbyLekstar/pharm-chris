@@ -48,8 +48,11 @@ clean, and four real WebGL portraits rendered in a browser at 22–23 kB each.
    deadpan — the badge carries the mood at card size by design.
 3. **Final verification.** Two boxes: the general Instabox box (`hermes`) and the
    Android box (`hermesandroid2`). Never the Creator Studio slots.
-4. **iOS/Safari pass.** Still never done. `toDataURL` on a `preserveDrawingBuffer`
-   canvas is the risky call; fall back to monogram if Safari returns a blank frame.
+4. **iOS/Safari pass.** Engine pass done 2026-11-28 (`scripts/webkit-portrait-pass.mjs`,
+   WebKit 2388, iPhone UA): boots clean, `toDataURL` returns real pixels. Still owed on a
+   real iPhone — touch-to-move, address-bar resize, safe-area insets. That pass also
+   found two portrait defects now tracked: hijab looks render one face for all four
+   moods, and every portrait carries a 15 px transparent band on its left edge.
 5. **Deploy** — needs explicit approval; pushing `main` redeploys.
 
 ## Rules for this phase
