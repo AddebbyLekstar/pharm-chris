@@ -631,3 +631,65 @@ bash scripts/instabox-gate.sh hermesandroid2 scripts/android-run.sh
 - **No iOS/Safari pass.** Safari's `100vh`, touch handling and font stack are untested.
 - **No 90-day browser soak.** Season logic is proven by `tests/season_bot.test.ts`, not
   by playing 90 days in a browser; long-session heap growth is unmeasured.
+
+## Result of record — 2026-11-29, end-to-end playtest fixes (`index-tTHiePY-.js`)
+
+Built, gated, **not deployed**. `pharm-chris.vercel.app` still serves `index-BqV6OaxC.js`
+(378,325 B); this build is 386,183 B.
+
+The pass fixes every defect found playing the live build at 390×844 on 29 Nov. Each
+fix is pinned by a test, because a pass that cannot be re-run is not evidence.
+
+| Defect | Measured before | Fix | Gate |
+|---|---|---|---|
+| Ghost customers never despawned | 36 bodies after ~2 min of day 1, 147 by day 5; 12.6 fps vs 34.2 after reload | exit waypoint `ROOM.maxZ+3.2` now overshoots the `ROOM.maxZ+2.4` removal line; 6 s `leavingFor` timeout backstop; hard body cap | `tests/arcade/customer_despawn.test.ts` (4) |
+| Licence and expansion pads unreachable | pads at \|x\| = 5.0, walk clamp ±3.6; invisible wall at (−3.6, 3.9) | pads placed from `UPGRADE_PADS` in `layout.ts`, all centres inside `WALKABLE`, rings inside `ROOM` | `tests/arcade/upgrade_pads.test.ts` (3) |
+| Day advanced while the drawer was open | day 3 → 4 while reading prices, customers served behind the panel | `director.paused` on drawer/modal open; tick renders but advances nothing | playtest below |
+| Trust had no consequence | 50 → 45 in the first four seconds; 47 walkouts vs 28 served | patience 12 s → 18 s (VIP 24), 6 s day-opening freeze, trust 0 costs 40% of arrivals, red chip + toast at 20 and 5 | `tests/trust_and_patience.test.ts` (3) |
+| Day close was a 2-second toast | `DAY 4 CLOSED +₦5,736` | full ledger: revenue, stock, wages, overhead, net, debt paid, cash, debt left, pace to clear | `tests/arcade/day_report.test.ts` (6) |
+| No premise on entry; the only button skipped the tutorial | "LET ME PLAY" jumped 0 → 6 | first-run card states ₦4.2m / 90 days / 60% share; button relabelled SKIP TUTORIAL | `tests/arcade/day_report.test.ts` |
+| Phone furniture in the home-indicator band | no `viewport-fit=cover`, INVEST at `bottom: 12px` | `viewport-fit=cover` + `env(safe-area-inset-*)` on top cluster, hint, INVEST | `tests/arcade/day_report.test.ts` |
+| Counter radius missed at 1.25 m | ~20 customers lost to drift | "STEP CLOSER TO SERVE" nudge at radius + 1.1 m, 2.5 s cooldown | playtest |
+| Holding a pad chain-bought levels | 12 levels / ~₦79k in ~4 s | 1.1 s re-arm delay after each purchase + price label on pad entry | playtest |
+| Courier card answered its own dilemma | "the seal looks re-glued and the scratch panel is already scratched" | card now states the price anomaly and the traceability risk, not the verdict | copy |
+| Two hires read as the same person | "Tunde the Stocker" ×2 | `Hired Tunde the Stocker #2` | copy |
+
+**Playtest, built bundle, Chromium 780×1688 (390×844 @ 2x), foregrounded loop:**
+
+- **Leak:** 100 s of continuous play at the counter — bodies held at 4–6, never above 6.
+  Before the fix the same run reached 36 in ~2 minutes.
+- **Drawer pause:** 6,248 ms of frames ran while the drawer was open and
+  `JSON.stringify(run.state)` was byte-identical before and after. The loop was proven
+  alive (not paused-by-tab) by sampling `director.lastTimestamp` across the window.
+- **Pads:** teleport to (−2.9, 0, 3.1) is not clamped; holding the licence ring for
+  1.2 s spent ₦60,000 and advanced `nextLicenseTier()` from tier 2 to tier 3.
+- **Day ledger:** real `endDay()` output rendered — revenue ₦19,304, stock −₦29,000,
+  overhead −₦6,000, net −₦15,696, debt ₦4,200,000, pace ₦77,778/day (60% of net).
+- **Intro:** shown on a cleared origin, text including the ₦ glyph, `director.paused`
+  true while it is open.
+- **Boot:** 0 console errors, canvas 762×428 in the preview build, `viewport-fit=cover`
+  present in the served HTML.
+
+**Correction to the playtest report:** I called the ₦4.2m target "unreachable as tuned"
+on day-1 arithmetic. That was wrong — `tests/season_bot.test.ts` proves a solvent run
+repays the full ₦4.2m with a cash buffer. The debt is not impossible, it is
+*punishing*: day 1 must net ₦77,778, roughly 10× the ₦7,440 a normal day 1 earns. The
+ledger now states that pace explicitly, so the player learns the scale on day 1 instead
+of on day 60.
+
+**Gate:** `npx tsc --noEmit` clean; `npx vitest run` **339/339 in 39 files** (was 323 in
+35; +16 across the four new gates); `npm run build` clean.
+
+**Still open:** no real-iPhone pass (touch, address-bar resize, safe-area insets, Safari
+frame budget); the day-2 `servedToday` stall was never isolated and is unverified after
+these changes; whether brim wages are charged both intraday and in `endDay` is
+unverified; the counter nudge is a text hint, not a wider trigger.
+
+Reproduce:
+
+```bash
+npx tsc --noEmit
+npx vitest run
+npm run build
+npx vite --port 3030        # play at 390x844
+```

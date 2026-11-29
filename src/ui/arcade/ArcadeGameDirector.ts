@@ -18,6 +18,7 @@ import { ArcadeStaff } from './ArcadeStaff';
 import { DayReport, PRODUCTS_BY_ID, ShelfCategory, StoreRun, UPGRADES } from '../../sim/progression';
 import { Customer, EndgameReport, InspectionResult } from '../../sim/types';
 import { OnboardingKind } from '../../sim/onboarding';
+import { COUNTER, UPGRADE_PADS } from './layout';
 
 export interface DirectorHooks {
   onDayEnded?: (report: DayReport) => void;
@@ -61,6 +62,12 @@ export class ArcadeGameDirector {
   public staff: ArcadeStaff;
   public hooks: DirectorHooks;
   public isRunning: boolean = false;
+  /**
+   * Overlay pause. While the investment drawer, a story modal or the day report is
+   * open the economy does not advance: reading prices used to cost the player a
+   * whole day and kept serving customers behind the panel.
+   */
+  public paused: boolean = false;
 
   private animFrameId: number | null = null;
   private lastTimestamp: number = 0;
@@ -70,6 +77,9 @@ export class ArcadeGameDirector {
   private shelfCooldown: number = 0;
   private serveCooldown: number = 0;
   private modalCooldown: number = 0;
+  private counterHintCooldown: number = 0;
+  /** Pads the player is currently standing on, so the price label fires once. */
+  private padInside = new Set<string>();
   private endingPrompted = false;
   private expansionLevel = 0;
   private frameTimes: number[] = [];
@@ -148,12 +158,18 @@ export class ArcadeGameDirector {
   // ------------------------------------------------------------------ setup
 
   private setupUpgradePads(): void {
+    // Positions come from layout.ts so the pads and the walkable floor can never
+    // drift apart again: licence and expansion used to sit at |x| = 5.0, inside
+    // the wall and 1.4 m past where the player is allowed to stand.
+    const spec = (id: string) => UPGRADE_PADS.find((p) => p.id === id)!;
+
     const carryCost = this.run.upgradeCost('carry');
     const carry = new FloorUpgradePad({
       id: 'upgrade_carry',
       title: '+2 Carry',
       cost: Number.isFinite(carryCost) ? carryCost : 0,
-      position: new THREE.Vector3(-2.8, 0, -2.5),
+      position: new THREE.Vector3(spec('upgrade_carry').x, 0, spec('upgrade_carry').z),
+      radius: spec('upgrade_carry').radius,
     });
     carry.onPurchased = () => this.buyPadUpgrade('carry');
     this.upgradePads.push(carry);
@@ -164,7 +180,8 @@ export class ArcadeGameDirector {
       id: 'upgrade_speed',
       title: 'Running speed',
       cost: Number.isFinite(speedCost) ? speedCost : 0,
-      position: new THREE.Vector3(2.8, 0, -2.5),
+      position: new THREE.Vector3(spec('upgrade_speed').x, 0, spec('upgrade_speed').z),
+      radius: spec('upgrade_speed').radius,
     });
     speed.onPurchased = () => this.buyPadUpgrade('speed');
     this.upgradePads.push(speed);
@@ -174,7 +191,8 @@ export class ArcadeGameDirector {
       id: 'upgrade_licence',
       title: 'Licence desk',
       cost: this.run.nextLicenseTier()?.cost ?? 0,
-      position: new THREE.Vector3(-5.0, 0, 3.4),
+      position: new THREE.Vector3(spec('upgrade_licence').x, 0, spec('upgrade_licence').z),
+      radius: spec('upgrade_licence').radius,
     });
     licence.onPurchased = () => this.buyPadLicence();
     this.upgradePads.push(licence);
@@ -184,7 +202,8 @@ export class ArcadeGameDirector {
       id: 'upgrade_expansion',
       title: 'Knock down the wall',
       cost: this.run.nextExpansion()?.cost ?? 0,
-      position: new THREE.Vector3(5.0, 0, 3.4),
+      position: new THREE.Vector3(spec('upgrade_expansion').x, 0, spec('upgrade_expansion').z),
+      radius: spec('upgrade_expansion').radius,
     });
     expansion.onPurchased = () => this.buyPadExpansion();
     this.upgradePads.push(expansion);
@@ -257,11 +276,11 @@ export class ArcadeGameDirector {
     const expansion = this.upgradePads.find((p) => p.id === 'upgrade_expansion');
 
     const carryCost = this.run.upgradeCost('carry');
-    carry?.reset(carryCost, Number.isFinite(carryCost) ? `+2 Carry (${carryCost.toLocaleString()})` : 'Carry MAXED');
+    carry?.reset(carryCost, Number.isFinite(carryCost) ? '+2 Carry' : 'Carry MAXED');
     if (carry) carry.mesh.visible = Number.isFinite(carryCost);
 
     const speedCost = this.run.upgradeCost('speed');
-    speed?.reset(speedCost, Number.isFinite(speedCost) ? `Speed (${speedCost.toLocaleString()})` : 'Speed MAXED');
+    speed?.reset(speedCost, Number.isFinite(speedCost) ? 'Running speed' : 'Speed MAXED');
     if (speed) speed.mesh.visible = Number.isFinite(speedCost);
 
     const nextTier = this.run.nextLicenseTier();
@@ -379,6 +398,17 @@ export class ArcadeGameDirector {
     this.shelfCooldown = Math.max(0, this.shelfCooldown - simDelta);
     this.serveCooldown = Math.max(0, this.serveCooldown - simDelta);
     this.modalCooldown = Math.max(0, this.modalCooldown - simDelta);
+    this.counterHintCooldown = Math.max(0, this.counterHintCooldown - simDelta);
+
+    // Overlay open: the shop is shut for business. The scene still renders, so the
+    // drawer sits over a live-looking room, but no clock ticks behind it.
+    if (this.paused) {
+      this.juice.update(physDelta);
+      this.viewport.updateCameraFollow(this.player.position, physDelta);
+      this.customerQueue.syncSprites(this.viewport.camera);
+      this.viewport.render();
+      return;
+    }
 
     const dir = this.input.getDirection();
 
@@ -416,6 +446,20 @@ export class ArcadeGameDirector {
     // 6. Staff visuals + pads
     this.staff.update(physDelta);
     for (const pad of this.upgradePads) {
+      const inside = pad.mesh.visible && pad.isInside(this.player.position);
+      if (inside && !this.padInside.has(pad.id)) {
+        // The rings carry no text, so a player walked onto a pad without knowing
+        // what it cost or that it was a hold action. Say both on entry, once.
+        this.padInside.add(pad.id);
+        const price = pad.cost > 0 ? ` · ₦${pad.cost.toLocaleString()}` : '';
+        this.juice.spawnFloatingText(
+          `${pad.title.toUpperCase()}${price} — HOLD`,
+          this.player.position,
+          this.run.cash >= pad.cost ? '#FFD54F' : '#FF8A80'
+        );
+      } else if (!inside) {
+        this.padInside.delete(pad.id);
+      }
       pad.update(physDelta, this.player.position, this.run.cash);
     }
 
@@ -536,7 +580,17 @@ export class ArcadeGameDirector {
 
   private handleCounter(): void {
     const counter = this.zoneManager.getZone('counter_cashier');
-    if (!counter || !counter.isInside(this.player.position)) return;
+    if (!counter) return;
+    if (!counter.isInside(this.player.position)) {
+      // Standing in front of the counter but 5 cm outside the trigger read as
+      // "the game is broken": nothing happens and nothing says why. Nudge.
+      const dist = Math.hypot(this.player.position.x - COUNTER.x, this.player.position.z - COUNTER.z);
+      if (dist <= COUNTER.radius + 1.1 && this.run.queue.length > 0 && this.counterHintCooldown <= 0) {
+        this.counterHintCooldown = 2.5;
+        this.juice.spawnFloatingText('STEP CLOSER TO SERVE', this.player.position, '#FFD54F');
+      }
+      return;
+    }
     if (this.dialogueModal.isOpen || this.modalCooldown > 0) return;
     if (this.serveCooldown > 0) return;
 

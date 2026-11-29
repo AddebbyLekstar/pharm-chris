@@ -45,6 +45,7 @@ export class ArcadeApp {
 
     // 1. Save -> run
     const loaded = loadRun();
+    const freshRun = !loaded.run;
     this.run = loaded.run ?? StoreRun.create();
     if (loaded.run && loaded.savedAt) {
       this.offline = settleOffline(this.run, loaded.savedAt);
@@ -73,6 +74,7 @@ export class ArcadeApp {
           this.telemetry.track('day_complete', report.day, report.net);
           if (this.run.day === 2) this.telemetry.track('day_2_start', 2);
           if (this.debug) this.hud?.renderDebug();
+          this.hud?.showDayReport(report);
           this.persist();
         },
         onSeasonEnded: (report) => {
@@ -130,6 +132,11 @@ export class ArcadeApp {
           }
           this.persist();
         },
+        onOverlay: (open) => {
+          // The drawer and every modal stop the clock. Reading the price list used
+          // to advance days and keep serving customers behind the panel.
+          this.director.paused = open;
+        },
       },
     });
 
@@ -143,6 +150,8 @@ export class ArcadeApp {
     });
 
     this.persist();
+    // A first-time visitor gets the premise before the room: debt, clock, share.
+    if (freshRun) this.hud.showIntro(() => {});
     // A refresh is not an absence: only report a real gap.
     if (this.offline && this.offline.seconds >= 60) {
       setTimeout(() => this.hud.showOffline(this.offline!), 350);

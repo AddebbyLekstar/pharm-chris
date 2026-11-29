@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { QUEUE_SLOTS, ROOM, WALKABLE } from './layout';
+import { EXIT_Z, QUEUE_SLOTS, ROOM, WALKABLE } from './layout';
 import { mergeRigVertexColors } from './kit/rigMerge';
 import { buildCharacterRig, type CharacterRig } from './kit/characterRig';
 import { customerLook, type CharacterLook } from './kit/look';
@@ -26,6 +26,8 @@ export class ArcadeCustomer {
   public isStoryCustomer: boolean;
   public hasNegotiated: boolean = false;
   public targetPosition: THREE.Vector3 = new THREE.Vector3(0, 0, ROOM.maxZ + 1.2);
+  /** Seconds spent in the `leaving` state; the queue uses it as a despawn backstop. */
+  public leavingFor: number = 0;
 
   /** The person this customer is, derived deterministically from their id. */
   public readonly look: CharacterLook;
@@ -131,10 +133,16 @@ export class ArcadeCustomer {
 
   public setLeaving(): void {
     this.state = 'leaving';
-    this.targetPosition.set(this.mesh.position.x, 0, ROOM.maxZ + 2.4); // out to the street
+    this.leavingFor = 0;
+    // Walk past the despawn line, not exactly onto it: the old target was
+    // ROOM.maxZ + 2.4 and the removal test was ROOM.maxZ + 2.6, so every
+    // customer stopped 0.2 m short and stayed in the scene for the session.
+    this.targetPosition.set(this.mesh.position.x, 0, EXIT_Z); // out to the street
   }
 
   public update(delta: number): void {
+    if (this.state === 'leaving') this.leavingFor += delta;
+
     // Overhead bubble spin & hover
     if (this.bubbleMesh) {
       this.bubbleMesh.rotation.y += delta * 3;

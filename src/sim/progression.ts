@@ -248,6 +248,14 @@ export const RUN_CONFIG = {
   outOfStockTrustPenalty: 2,
   /** Trust gained per completed sale. */
   saleTrustGain: 1,
+  /** How much of the arrival rate survives at zero trust (0.6 = 40% slower). */
+  trustSpawnFloor: 0.6,
+  /**
+   * A customer who arrives while the player is still walking to the counter is
+   * not a customer yet. Patience is frozen this many seconds into each day so a
+   * new player is not punished for reading the room.
+   */
+  patienceWarmupSeconds: 6,
   wageArrearsQuitMorale: 35,
 } as const;
 
@@ -376,6 +384,8 @@ export class StoreRun {
   private rng: Mulberry32;
   private events: RunEvent[] = [];
   private spawnTimer = 0;
+  /** Seconds since the current day opened; resets at every day boundary. */
+  private dayClock = 0;
 
   private constructor(snapshot: RunSnapshot, seed: number) {
     this.s = snapshot;
@@ -507,7 +517,11 @@ export class StoreRun {
     const marketingCut = this.s.upgrades.marketing * 0.18;
     const base = RUN_CONFIG.baseSpawnInterval * (1 - Math.min(0.62, marketingCut));
     const rush = this.s.rushActive ? RUN_CONFIG.rushSpawnMultiplier : 1;
-    return Math.max(RUN_CONFIG.minSpawnInterval, base * rush);
+    // Trust is not just a price modifier: a shop with no goodwill stops drawing
+    // walk-ins. At trust 0 arrivals are 1/0.6 = 1.67x slower, which is a real
+    // consequence instead of a red number nobody has to respect.
+    const pull = RUN_CONFIG.trustSpawnFloor + (1 - RUN_CONFIG.trustSpawnFloor) * (this.s.trust / 100);
+    return Math.max(RUN_CONFIG.minSpawnInterval, (base * rush) / Math.max(0.2, pull));
   }
 
   public get dailyQuota(): number {
@@ -656,8 +670,8 @@ export class StoreRun {
       title,
       productId: product.id,
       category: shelfCategoryOf(product),
-      patience: isVip ? 18 : 12,
-      patienceMax: isVip ? 18 : 12,
+      patience: isVip ? 24 : 18,
+      patienceMax: isVip ? 24 : 18,
       budget,
       revenue,
       items,
@@ -683,6 +697,8 @@ export class StoreRun {
     const step = Math.min(1, Math.max(0, dt));
     if (step <= 0) return this.drainEvents();
 
+    this.dayClock += step;
+
     // 1. Customer arrivals, capped by the day's quota and the queue.
     this.spawnTimer += step;
     if (this.spawnTimer >= this.spawnInterval) {
@@ -699,7 +715,9 @@ export class StoreRun {
     const cleanerDamping = this.s.employees.cleaner.count > 0 ? 0.6 : 1;
     for (let i = this.s.queue.length - 1; i >= 0; i--) {
       const c = this.s.queue[i];
-      c.patience -= step * cleanerDamping;
+      // Warmup: the first seconds of a day belong to the player getting oriented,
+      // not to the queue. Trust used to bleed before the player could move.
+      if (this.dayClock > RUN_CONFIG.patienceWarmupSeconds) c.patience -= step * cleanerDamping;
       if (c.patience <= 0) {
         this.s.queue.splice(i, 1);
         this.s.stats.customersLost += 1;
@@ -1067,6 +1085,7 @@ export class StoreRun {
     // Advance the calendar.
     this.s.day += 1;
     this.s.servedToday = 0;
+    this.dayClock = 0;
     this.s.stats.revenue = 0;
     this.s.stats.cogs = 0;
     this.s.rushActive =

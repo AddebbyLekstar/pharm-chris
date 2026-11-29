@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { QUEUE_SLOTS, ROOM } from './layout';
+import { DESPAWN_Z, LEAVE_TIMEOUT, QUEUE_SLOTS, ROOM } from './layout';
 import { Customer, Product } from '../../sim/types';
 import { PharmChrisEngine } from '../../sim/engine';
 import { PharmacyShelves3D, normalizeCategory } from './PharmacyShelves3D';
@@ -211,10 +211,32 @@ export class ArcadeCustomerQueue {
       const cust = this.customers[i];
       cust.update(delta);
 
-      // Remove customer once they exited out the street (z > 10.5)
-      if (cust.state === 'leaving' && cust.position.z >= ROOM.maxZ + 2.6) {
+      // Remove a customer once they are out the door. The previous test required
+      // z >= ROOM.maxZ + 2.6 while the exit waypoint was ROOM.maxZ + 2.4, so no
+      // customer ever qualified: 147 ghosts by day 5 cost 63% of the frame budget.
+      // The timeout is the backstop for a customer that reaches its walk target
+      // and stops there, which is exactly how the leak stayed invisible.
+      const gone =
+        cust.state === 'leaving' &&
+        (cust.position.z >= DESPAWN_Z || cust.leavingFor >= LEAVE_TIMEOUT);
+      if (gone) {
         this.group.remove(cust.mesh);
         this.customers.splice(i, 1);
+      }
+    }
+
+    // Defensive cap: the scene must never accumulate more bodies than the queue
+    // can hold, whatever a future state machine does.
+    const cap = this.maxQueue * 3 + 6;
+    if (this.customers.length > cap) {
+      const excess = this.customers.length - cap;
+      let removed = 0;
+      for (let i = 0; i < this.customers.length && removed < excess; i++) {
+        if (this.customers[i].state !== 'leaving') continue;
+        this.group.remove(this.customers[i].mesh);
+        this.customers.splice(i, 1);
+        i--;
+        removed++;
       }
     }
   }

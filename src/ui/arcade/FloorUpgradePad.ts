@@ -23,6 +23,9 @@ export class FloorUpgradePad {
   private progressMesh: THREE.Mesh;
   private pulseTimer: number = 0;
   private readonly chargeDuration: number = 1.2; // seconds to fill
+  /** Dead time after a purchase, so holding still cannot chain-buy levels. */
+  private cooldown: number = 0;
+  private readonly rearmDelay: number = 1.1;
 
   constructor(config: FloorUpgradePadConfig) {
     this.id = config.id;
@@ -85,6 +88,11 @@ export class FloorUpgradePad {
     const pulse = 1 + Math.sin(this.pulseTimer) * 0.05;
     this.baseMesh.scale.set(pulse, pulse, 1);
 
+    if (this.cooldown > 0) {
+      this.cooldown = Math.max(0, this.cooldown - delta);
+      return 0;
+    }
+
     if (this.isInside(playerPos) && availableFunds >= this.cost) {
       const step = delta / this.chargeDuration;
       const prevProgress = this.progress;
@@ -100,6 +108,7 @@ export class FloorUpgradePad {
       if (this.progress >= 1 && !this.isUnlocked) {
         this.isUnlocked = true;
         this.mesh.visible = false;
+        this.cooldown = this.rearmDelay;
         if (this.onPurchased) {
           this.onPurchased();
         }

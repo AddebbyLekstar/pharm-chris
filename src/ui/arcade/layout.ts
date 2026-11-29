@@ -112,6 +112,36 @@ export const QUEUE_SLOTS: Point2[] = [
   { x: 0.9, z: 2.9 },
 ];
 
+/**
+ * Floor upgrade pads.
+ *
+ * A pad is only usable if its centre is inside WALKABLE, because the player is
+ * clamped there. The licence and expansion pads used to sit at |x| = 5.0 — 0.8 m
+ * outside the 8.4 m room and 1.4 m past the walkable edge — so they rendered
+ * inside the wall and could never be charged. Positions now derive from the same
+ * rect the player moves in; tests/arcade/upgrade_pads.test.ts walks to every pad
+ * and fails if one clamps short.
+ */
+export interface UpgradePadSpec {
+  id: 'upgrade_carry' | 'upgrade_speed' | 'upgrade_licence' | 'upgrade_expansion';
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export const UPGRADE_PADS: UpgradePadSpec[] = [
+  { id: 'upgrade_carry', x: -2.8, z: -2.5, radius: 1.4 },
+  { id: 'upgrade_speed', x: 2.8, z: -2.5, radius: 1.4 },
+  { id: 'upgrade_licence', x: -2.9, z: 3.1, radius: 1.2 },
+  { id: 'upgrade_expansion', x: 2.9, z: 3.1, radius: 1.2 },
+];
+
+/** Customers walk to EXIT_Z and are removed at DESPAWN_Z. The gap is deliberate. */
+export const EXIT_Z = ROOM.maxZ + 3.2;
+export const DESPAWN_Z = ROOM.maxZ + 2.4;
+/** A customer that has been leaving this long is removed regardless of position. */
+export const LEAVE_TIMEOUT = 6;
+
 export interface TriggerZoneSpec {
   id: string;
   name: string;

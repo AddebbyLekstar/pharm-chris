@@ -1,4 +1,4 @@
-import { EMPLOYEES, EmployeeRole, LICENSE_TIERS, StoreRun, UPGRADES, UpgradeId } from '../../sim/progression';
+import { EMPLOYEES, EmployeeRole, DayReport, LICENSE_TIERS, RUN_CONFIG, StoreRun, UPGRADES, UpgradeId } from '../../sim/progression';
 import { Onboarding, ONBOARDING_DONE, nextObjective } from '../../sim/onboarding';
 import { EndgameReport } from '../../sim/types';
 import { OfflineResult, formatDuration } from '../../sim/save';
@@ -20,6 +20,8 @@ export interface HudCallbacks {
   onNewGame: () => void;
   onEnding: (decision: 'stay' | 'leave') => void;
   onSkipTutorial?: () => void;
+  /** True while the drawer or a modal covers the room: the director pauses. */
+  onOverlay?: (open: boolean) => void;
 }
 
 interface HudOptions {
@@ -205,7 +207,7 @@ export const hudCss = (): string => `
 
       /* ---- top cluster: one ledger band, the sign, then toasts ---- */
       #pharm-hud .hud-top {
-        position: absolute; top: 10px; left: 10px; right: 10px; z-index: 12;
+        position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: calc(10px + env(safe-area-inset-left, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); z-index: 12;
         display: flex; flex-direction: column; align-items: stretch; gap: 10px;
         pointer-events: none;
       }
@@ -315,7 +317,7 @@ export const hudCss = (): string => `
 
       /* ---- bottom strip ---- */
       #pharm-hud .hint {
-        position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+        position: absolute; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
         background-color: var(--pharm-paper);
         background-image: var(--pharm-grain);
         background-size: 3px 3px, 5px 5px;
@@ -327,7 +329,7 @@ export const hudCss = (): string => `
         box-shadow: var(--pharm-shadow);
       }
       #pharm-invest-btn {
-        position: absolute; right: 12px; bottom: 12px; z-index: 14; pointer-events: auto;
+        position: absolute; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 14; pointer-events: auto;
         min-height: 52px; min-width: 52px; padding: 0 18px;
         border: 1px solid var(--pharm-ink); border-radius: 3px;
         background: linear-gradient(180deg, #b5552c, var(--pharm-terracotta) 58%, var(--pharm-terracotta-deep));
@@ -349,7 +351,7 @@ export const hudCss = (): string => `
       /* Phones: the hint moves above the action row instead of sitting under INVEST,
          and the action button shrinks so the two never collide at 320-430px. */
       @media (max-width: 560px) {
-        #pharm-hud .hint { left: 12px; right: 12px; bottom: 76px; transform: none; max-width: none; font-size: 0.66rem; padding: 4px 10px; }
+        #pharm-hud .hint { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); transform: none; max-width: none; font-size: 0.66rem; padding: 4px 10px; }
         #pharm-invest-btn { padding: 0 12px; font-size: 0.78rem; }
         #pharm-invest-btn .badge { font-size: 0.54rem; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #pharm-debug { bottom: 132px; }
@@ -516,7 +518,65 @@ export const hudCss = (): string => `
         max-height: 52vh; overflow: auto;
       }
       #pharm-debug.open { display: block; }
+
+      /* ---- day-close ledger: the screen that explains the game ---- */
+      #pharm-day-report {
+        position: absolute; left: 50%; top: max(26%, 180px); transform: translate(-50%, -10px) scale(0.98);
+        width: min(330px, calc(100vw - 28px));
+        background-color: var(--pharm-paper);
+        background-image: var(--pharm-grain);
+        background-size: 3px 3px, 5px 5px;
+        border: 1px solid var(--pharm-ink); border-radius: 3px;
+        box-shadow: 0 14px 34px rgba(30, 20, 10, 0.35);
+        color: var(--pharm-ink);
+        padding: 12px 14px;
+        z-index: 18; pointer-events: none;
+        opacity: 0; transition: opacity 0.18s ease, transform 0.18s ease;
+      }
+      #pharm-day-report.open { opacity: 1; pointer-events: auto; transform: translate(-50%, 0) scale(1); }
+      #pharm-day-report header {
+        display: flex; justify-content: space-between; align-items: baseline;
+        font-size: 0.86rem; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase;
+        border-bottom: 1px solid var(--pharm-ink-faint); padding-bottom: 6px; margin-bottom: 6px;
+      }
+      #pharm-day-report header .muted { font-size: 0.62rem; font-weight: 600; color: var(--pharm-ink-soft); text-transform: none; letter-spacing: 0; }
+      #pharm-day-report .line { display: flex; justify-content: space-between; gap: 10px; font-size: 0.7rem; padding: 2px 0; }
+      #pharm-day-report .line span { color: var(--pharm-ink-soft); }
+      #pharm-day-report .line b { font-variant-numeric: tabular-nums; }
+      #pharm-day-report .line.total { border-top: 1px solid var(--pharm-ink-faint); margin-top: 4px; padding-top: 5px; font-size: 0.78rem; font-weight: 800; }
+      #pharm-day-report .line.total span { color: var(--pharm-ink); font-weight: 700; }
+      #pharm-day-report .in { color: #2f6b34; }
+      #pharm-day-report .out { color: #9a3b2a; }
+      #pharm-day-report .pace { margin-top: 8px; font-size: 0.6rem; line-height: 1.35; color: var(--pharm-ink-soft); border-top: 1px dashed var(--pharm-ink-faint); padding-top: 6px; }
+      #pharm-day-report .dismiss { margin-top: 4px; font-size: 0.54rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--pharm-ink-soft); opacity: 0.7; text-align: right; }
 `;
+
+/**
+ * The ledger that closes a day.
+ *
+ * Closing a day used to be a two-second floating number. In a game about margins
+ * the reconciliation *is* the payoff, so every line is shown, plus the pace the
+ * player now has to run to clear the debt before day 90.
+ */
+export const dayReportHtml = (r: DayReport): string => {
+  const show = (n: number) => `${n < 0 ? '−' : ''}${money(Math.abs(n))}`;
+  const remaining = Math.max(1, RUN_CONFIG.seasonLength - r.day + 1);
+  const pace = Math.ceil(r.debtAfter / (remaining * RUN_CONFIG.debtServiceShare));
+  const netClass = r.net >= 0 ? 'in' : 'out';
+  return `
+    <header><span>Day ${r.day} closed</span><span class="muted">${r.served} served</span></header>
+    <div class="line"><span>Revenue</span><b class="in">${money(r.revenue)}</b></div>
+    <div class="line"><span>Stock bought</span><b>${show(-r.cogs)}</b></div>
+    <div class="line"><span>Wages</span><b>${show(-r.wages)}</b></div>
+    <div class="line"><span>Overhead</span><b>${show(-r.overhead)}</b></div>
+    <div class="line total"><span>Net profit</span><b class="${netClass}">${show(r.net)}</b></div>
+    <div class="line"><span>Paid to Chief Okonkwo</span><b>${money(r.debtRepaid)}</b></div>
+    <div class="line"><span>Cash in hand</span><b>${money(r.cashAfter)}</b></div>
+    <div class="line"><span>Debt left</span><b>${money(r.debtAfter)}</b></div>
+    <div class="pace">Pace to clear: <b>${money(pace)}</b> net every day for ${remaining} day${remaining === 1 ? '' : 's'} — ${Math.round(RUN_CONFIG.debtServiceShare * 100)}% of profit goes to the debt.</div>
+    <div class="dismiss">tap to dismiss</div>
+  `;
+};
 
 export class ArcadeStoreHud {
   public root: HTMLElement;
@@ -539,8 +599,11 @@ export class ArcadeStoreHud {
   private drawerBody!: HTMLElement;
   private debugEl!: HTMLElement;
   private modalHost!: HTMLElement;
+  private dayReportEl!: HTMLElement;
+  private dayReportTimer: number | null = null;
   private lastObjective = '';
   private lastKey = '';
+  private lastTrustBand = 100;
 
   constructor(opts: HudOptions) {
     this.root = opts.root;
@@ -592,6 +655,43 @@ export class ArcadeStoreHud {
 
     hud.querySelector('#pharm-invest-btn')!.addEventListener('click', () => this.toggleDrawer());
     hud.querySelector('#pharm-drawer-close')!.addEventListener('click', () => this.toggleDrawer(false));
+
+    const dayReport = document.createElement('div');
+    dayReport.id = 'pharm-day-report';
+    dayReport.addEventListener('click', () => dayReport.classList.remove('open'));
+    hud.appendChild(dayReport);
+    this.dayReportEl = dayReport;
+  }
+
+  /** Day-close reconciliation. Non-blocking: it fades after 7 s or on tap. */
+  public showDayReport(report: DayReport): void {
+    setNairaHtml(this.dayReportEl, dayReportHtml(report));
+    this.dayReportEl.classList.add('open');
+    if (this.dayReportTimer !== null) window.clearTimeout(this.dayReportTimer);
+    this.dayReportTimer = window.setTimeout(() => {
+      this.dayReportEl.classList.remove('open');
+      this.dayReportTimer = null;
+    }, 7000);
+  }
+
+  /**
+   * First-run hook. Without this a new visitor lands in a room full of numbers
+   * and never learns that the premise is a ₦4.2m debt and a 90-day clock.
+   */
+  public showIntro(onStart: () => void): void {
+    this.openModal(`
+      <h2>Chief Okonkwo's shop</h2>
+      <p>You run the pharmacy on Bode Thomas. The stock is thin, the shelves are half empty,
+         and the man who bankrolled you wants his money.</p>
+      <p><b>₦4.2m in 90 days.</b> Every day you close, he takes 60% of the profit. Everything
+         else — stock, staff, licences — comes out of what's left.</p>
+      <p class="muted">Buy crates at the dock, stock the shelves, serve the queue, collect the cash.</p>
+      <div class="actions"><button id="modal-start">OPEN THE SHUTTERS</button></div>
+    `);
+    this.modalHost.querySelector('#modal-start')?.addEventListener('click', () => {
+      this.closeModal();
+      onStart();
+    });
   }
 
   // ------------------------------------------------------------------ frame
@@ -613,6 +713,18 @@ export class ArcadeStoreHud {
       this.debtEl.innerHTML = nairaToSvgMarkup(compact(this.run.debt));
       this.debtEl.title = nairaPlainText(money(this.run.debt));
       this.trustEl.textContent = String(Math.round(this.run.trust));
+      // Zero trust used to look identical to fifty. Colour the chip and say it out
+      // loud once per band, because it now slows arrivals as well as cutting prices.
+      const low = this.run.trust <= 25;
+      this.trustEl.style.color = low ? '#b3261e' : '';
+      this.trustEl.style.fontWeight = low ? '800' : '';
+      if (this.lastTrustBand > 20 && this.run.trust <= 20) {
+        this.toast('TRUST FALLING — walk-ins are slowing down', '#9a3b2a');
+      }
+      if (this.lastTrustBand > 5 && this.run.trust <= 5) {
+        this.toast('TRUST GONE — the street is avoiding you', '#9a3b2a');
+      }
+      this.lastTrustBand = this.run.trust;
       this.stackEl.textContent = `${ctx.stackCount} / ${ctx.stackCapacity}`;
       const staffCount = (Object.keys(EMPLOYEES) as EmployeeRole[]).reduce(
         (sum, role) => sum + this.run.state.employees[role].count,
@@ -629,7 +741,7 @@ export class ArcadeStoreHud {
       setNairaHtml(
         this.objectiveEl,
         tutorial
-          ? `<span>${objective}</span> <button id="pharm-skip-tutorial" class="hud-skip">LET ME PLAY</button>`
+          ? `<span>${objective}</span> <button id="pharm-skip-tutorial" class="hud-skip">SKIP TUTORIAL</button>`
           : `<span>${objective}</span>`
       );
       this.objectiveEl.querySelector('#pharm-skip-tutorial')?.addEventListener('click', () => {
@@ -681,6 +793,12 @@ export class ArcadeStoreHud {
     const open = force ?? !this.drawer.classList.contains('open');
     this.drawer.classList.toggle('open', open);
     if (open) this.renderDrawer();
+    this.notifyOverlay();
+  }
+
+  /** Tells the app whether the room is covered, so the economy can stop. */
+  private notifyOverlay(): void {
+    this.cb.onOverlay?.(this.drawer.classList.contains('open') || this.modalOpen);
   }
 
   private renderDrawer(): void {
@@ -729,7 +847,11 @@ export class ArcadeStoreHud {
     } else if (kind === 'staff') {
       const role = arg as EmployeeRole;
       result = this.run.hire(role);
-      message = result.ok ? `${EMPLOYEES[role].name} hired — ${money(EMPLOYEES[role].dailyWage)}/day.` : 'Wages are paid upfront.';
+      // Staff are a headcount, not an identity: two hires used to read as two
+      // people both called "Tunde the Stocker", which looked like a bug.
+      message = result.ok
+        ? `Hired ${EMPLOYEES[role].name} #${this.run.state.employees[role].count} — ${money(EMPLOYEES[role].dailyWage)}/day.`
+        : 'Wages are paid upfront.';
       if (result.ok) this.cb.onPurchase('staff');
     } else if (kind === 'expansion') {
       result = this.run.expand();
@@ -768,11 +890,13 @@ export class ArcadeStoreHud {
   private openModal(html: string): void {
     setNairaHtml(this.modalHost, `<div class="modal">${html}</div>`);
     this.modalHost.classList.add('open');
+    this.notifyOverlay();
   }
 
   public closeModal(): void {
     this.modalHost.classList.remove('open');
     this.modalHost.innerHTML = '';
+    this.notifyOverlay();
   }
 
   public get modalOpen(): boolean {
@@ -870,8 +994,11 @@ export class ArcadeStoreHud {
   public showCounterfeit(crate: { productId: string; unitCost: number }, onDecide: (accept: boolean) => void): void {
     this.openModal(`
       <h2>Dele's courier is at the door</h2>
-      <p>“Bros, 40% off, cash only, no invoice. Same batch as before. Take am quick before the others hear.”</p>
-      <p>The box is <b>${money(crate.unitCost)}</b> per unit instead of market price. The seal looks re-glued and the scratch panel is already scratched.</p>
+      <p>“Bros, sealed cartons, batch-stamped and all — 40% under market. Cash only, no invoice.
+         Which depot? No need to ask questions like that, na.”</p>
+      <p>The box is <b>${money(crate.unitCost)}</b> per unit instead of market price. The cardboard
+         and the batch stamp look right; the price does not. If the batch fails an inspection, the
+         Board will trace the stock to your shelves, not to Dele.</p>
       <div class="actions">
         <button class="secondary" id="modal-refuse">Refuse & log the clue</button>
         <button id="modal-accept">Take the discount</button>
