@@ -266,9 +266,13 @@ function buildHair(
       // mood rasterised the same PNG. The shell below stops at z 0.235, 5 mm proud of
       // the face plane and 22 mm inside the brow line, so the expression parts stay
       // open to the camera at every azimuth in the arc.
-      part(head, 'hijab-crown', box(0.56, 0.13, 0.55), m.accent, [0, 0.46, -0.045], parts);
-      part(head, 'hijab-left', box(0.10, 0.46, 0.495), m.accent, [-0.245, 0.20, -0.0125], parts);
-      part(head, 'hijab-right', box(0.10, 0.46, 0.495), m.accent, [0.245, 0.20, -0.0125], parts);
+      part(head, 'hijab-crown', box(0.56, 0.12, 0.55), m.accent, [0, 0.44, -0.045], parts);
+      // Cheek panels lean 8.6 degrees in toward the jaw, and run to y -0.14 (world 1.41)
+      // so they land on the shoulders: the kaftan is only 0.44 m wide and the panels sit
+      // at x ±0.245, so a panel stopping at the jaw left its bottom corner floating in
+      // front of the backdrop with nothing under it.
+      part(head, 'hijab-left', box(0.10, 0.58, 0.495), m.accent, [-0.245, 0.15, -0.0125], parts, [0, 0, 0.15]);
+      part(head, 'hijab-right', box(0.10, 0.58, 0.495), m.accent, [0.245, 0.15, -0.0125], parts, [0, 0, -0.15]);
       part(head, 'hijab-back', box(0.56, 0.50, 0.10), m.accent, [0, 0.22, -0.26], parts);
       part(head, 'hijab-drape', box(0.52, 0.34, 0.20), m.accent, [0, 0.00, -0.24], parts);
       return;
