@@ -13,6 +13,59 @@ A green `npm test` is a floor, not a proof. The suite has never once caught a HU
 overlap or a shelf parked off screen, and both of those shipped in a commit
 titled "fit the shop to portrait width".
 
+## Result of record — 2026-11-29, P5 portrait defects closed
+
+Both defects from the 2026-11-28 engine pass are fixed and the WebKit harness now exits
+0 against a dev server at tip (pre-commit `3a0a5a9` + these changes). Same harness, same
+390×844 DPR 3 WebKit 2388 context, 48 generated looks × 4 moods.
+
+| Measurement | 2026-11-28 | 2026-11-29 |
+|---|---|---|
+| Looks with four distinct portraits | 44/48 (4 hijab blind) | 48/48 |
+| Empty transparent columns | 15 on 48/48 | 0 on 48/48 |
+| Backdrop coverage | 0.9414 | 1.0 |
+| Console errors | 0 | 0 |
+
+**Root causes, both measured before either was touched:**
+
+1. `hijab` was one `0.56³` box at `[0, 0.24, -0.01]`. Its front face sat at z 0.27 —
+   in front of the brows (0.257) and the mouth (0.255). A camera raycast at 20/45/70°
+   hit `hijab` first for `brow-left`, `brow-right` and `mouth` at every azimuth. Since
+   the four moods *are* brow and mouth transforms, all four rasterised identical.
+   Replaced with an open-face shell (crown, two cheek panels, back panel, drape) whose
+   frontmost surface is z 0.235 — 5 mm proud of the face, 22 mm inside the brow line.
+2. The backdrop was a 6×6 plane placed in world Z (`headCentre.z - 1.6`). At 45° its
+   left edge projected to NDC −0.8778, i.e. inside the frame: `(1 − 0.8778)/2 × 256 ≈
+   15` clear columns, which is exactly the 15 measured. It is now placed on the view
+   axis, square to the camera, and sized from the frustum at that distance
+   (`BACKDROP_BEHIND` 1.6 m, `BACKDROP_OVERSCAN` 1.25), so coverage is a property of the
+   solve rather than a number to keep big enough.
+3. **Found while verifying (2):** the mouth rendered *brighter* than the skin —
+   `0x4a2a1e` → RGB 59,34,24 against 49,28,17 — because the hemisphere fill dominates a
+   low albedo. `angry` and `worried` therefore differed only by brows. At `0x0f0705` it
+   renders 22,18,15: a 41 % luminance drop, same contrast class as the brows. It stays a
+   lit `MeshStandardMaterial` on purpose: `isMergeable` only bakes lit surfaces, and the
+   unlit version I tried first cost one draw call per rig (staff merge test went 8 → 9).
+
+`helmet` was lifted 4 cm for the same occlusion class (its shell used to cut the brow
+line and swallow the far brow at 70°); nothing else in `HEADPIECES` occluded a face part
+at 20/45/70°.
+
+Guard: `tests/arcade/portrait.test.ts` now raycasts the portrait camera at every
+headpiece × every azimuth and fails if a headpiece—not the part—is the first hit, and
+casts rays through the frame's overscanned corners and fails if any lands on nothing.
+**323 tests in 35 files** (was 321), `npm run pass:webkit` **exits 0**.
+
+Reproduce (note the port: this vite config serves 3030, the older record says 5173):
+
+```bash
+npm run dev
+PLAYWRIGHT_BROWSERS_PATH="$LOCALAPPDATA/ms-playwright" npm run pass:webkit -- http://localhost:3030/?debug=1
+```
+
+Not covered by this record: a real iPhone (touch, address-bar resize, safe-area insets),
+and the in-world close-up / story panel. P5 still cannot close on an engine pass.
+
 ## Result of record — 2026-11-28, WebKit/Safari portrait pass (P5)
 
 Engine pass, not a hardware gate: Playwright 1.65 WebKit 2388, iPhone UA, 390×844 at

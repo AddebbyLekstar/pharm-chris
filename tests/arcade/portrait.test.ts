@@ -1,14 +1,17 @@
 import { describe, expect, test, vi } from 'vitest';
 import * as THREE from 'three';
 import { buildCharacterRig } from '../../src/ui/arcade/kit/characterRig';
-import { customerLook } from '../../src/ui/arcade/kit/look';
+import { HEADPIECES, customerLook, type CharacterLook } from '../../src/ui/arcade/kit/look';
 import {
   PORTRAIT_AZIMUTH_DEG,
   PORTRAIT_AZIMUTH_SWING_DEG,
   PORTRAIT_DISTANCE,
   PORTRAIT_FOV,
+  PORTRAIT_HEIGHT,
+  PORTRAIT_WIDTH,
   PortraitStudio,
   applyExpression,
+  buildPortraitScene,
   expressionForMood,
   portraitAzimuth,
   portraitCameraPosition,
@@ -114,6 +117,76 @@ describe('portrait camera solve', () => {
     expect(offset.length()).toBeCloseTo(PORTRAIT_DISTANCE, 6);
     expect(offset.y).toBeCloseTo(0, 6);
     expect((Math.atan2(offset.x, offset.z) * 180) / Math.PI).toBeCloseTo(30, 6);
+  });
+});
+
+describe('portrait framing and face visibility', () => {
+  const HIJAB: CharacterLook = {
+    ...customerLook({ id: 'mama-ngozi' }),
+    hair: 'headwrap',
+    headpiece: 'hijab',
+  };
+
+  /** Name of the object the portrait camera actually sees at `part`'s origin. */
+  const firstHitName = (
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    rig: ReturnType<typeof buildCharacterRig>,
+    part: string
+  ): string => {
+    const mesh = rig.head.getObjectByName(part) as THREE.Mesh | undefined;
+    if (!mesh) throw new Error(`rig has no part named ${part}`);
+    const point = new THREE.Vector3();
+    mesh.getWorldPosition(point);
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(camera.position.clone(), point.clone().sub(camera.position).normalize());
+    const hits = raycaster.intersectObjects(scene.children, true);
+    return hits[0]?.object.name ?? '<nothing>';
+  };
+
+  test('no headpiece hides the brows or the mouth from the portrait camera', () => {
+    // Expression is geometry on the brows and mouth. A headpiece in front of them
+    // makes all four moods the same PNG, which is exactly what shipped for hijab.
+    const looks = HEADPIECES.map((headpiece): CharacterLook => ({ ...HIJAB, headpiece }));
+    for (const look of looks) {
+      for (const azimuthDeg of [20, 45, 70]) {
+        const { scene, camera, rig } = buildPortraitScene(look, 'angry', {
+          width: PORTRAIT_WIDTH,
+          height: PORTRAIT_HEIGHT,
+          azimuthDeg,
+        });
+        camera.updateMatrixWorld(true);
+        for (const part of ['brow-left', 'brow-right', 'mouth']) {
+          const seen = firstHitName(scene, camera, rig, part);
+          expect.soft(seen, `${look.headpiece} at ${azimuthDeg}deg: ${part} is hidden behind ${seen}`).toBe(part);
+        }
+      }
+    }
+  });
+
+  test('the backdrop fills the frame, so no portrait ships with a transparent edge', () => {
+    for (const azimuthDeg of [20, 45, 70]) {
+      const { scene, camera } = buildPortraitScene(HIJAB, 'calm', {
+        width: PORTRAIT_WIDTH,
+        height: PORTRAIT_HEIGHT,
+        azimuthDeg,
+      });
+      camera.updateMatrixWorld(true);
+      const raycaster = new THREE.Raycaster();
+      const corners: Array<[number, number]> = [
+        [-1.02, -1.02],
+        [1.02, -1.02],
+        [-1.02, 1.02],
+        [1.02, 1.02],
+        [-1.02, 0],
+        [1.02, 0],
+      ];
+      for (const [x, y] of corners) {
+        raycaster.setFromCamera(new THREE.Vector2(x, y), camera);
+        const hits = raycaster.intersectObjects(scene.children, true);
+        expect(hits.length, `frame corner ${x},${y} at ${azimuthDeg}deg has no backdrop`).toBeGreaterThan(0);
+      }
+    }
   });
 });
 

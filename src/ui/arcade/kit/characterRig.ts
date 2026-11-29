@@ -228,7 +228,12 @@ function buildFace(
     );
   }
   part(head, 'nose', box(0.06, 0.08, 0.05), m.skin, [0, 0.20, 0.26], parts);
-  part(head, 'mouth', box(0.10, 0.022, 0.02), mat(0x4a2a1e, 0.6), [0, 0.115, 0.245], parts);
+  // The mouth must be ink-dark, not a mid-tone. At 0x4a2a1e it rendered *brighter* than
+  // the skin (59,34,24 against 49,28,17): the hemisphere fill dominates a low albedo,
+  // so there was no mouth on any portrait. Near-black lands at 22,18,15 — a 41% drop
+  // and the same contrast class as the brows. It stays a lit standard material because
+  // `isMergeable` only bakes lit surfaces; an unlit mouth costs one draw call per rig.
+  part(head, 'mouth', box(0.11, 0.024, 0.02), mat(0x0f0705, 0.9), [0, 0.115, 0.245], parts);
 }
 
 function buildHair(
@@ -244,7 +249,9 @@ function buildHair(
       part(head, 'gele', box(0.66, 0.30, 0.64), m.accent, [0, 0.50, -0.04], parts, [-0.14, 0, 0]);
       return;
     case 'helmet':
-      part(head, 'helmet', box(0.54, 0.24, 0.54), m.accent, [0, 0.44, 0.02], parts);
+      // Bottom edge clears the top of a rotated brow (0.387 at a 0.38 rad roll).
+      // At 0.32 the shell cut through the brow line and swallowed the far brow at 70°.
+      part(head, 'helmet', box(0.54, 0.16, 0.54), m.accent, [0, 0.475, 0.00], parts);
       return;
     case 'newsboy':
       part(head, 'newsboy', box(0.52, 0.12, 0.54), m.accent, [0, 0.46, 0.02], parts);
@@ -254,8 +261,16 @@ function buildHair(
       part(head, 'fula-cap', new THREE.CylinderGeometry(0.24, 0.24, 0.20, 12), m.dark, [0, 0.54, 0], parts);
       return;
     case 'hijab':
-      part(head, 'hijab', box(0.56, 0.54, 0.56), m.accent, [0, 0.24, -0.01], parts);
-      part(head, 'hijab-drape', box(0.48, 0.34, 0.20), m.accent, [0, 0.00, -0.26], parts);
+      // A hijab frames the face. The shipped version was one 0.56³ box whose front
+      // face sat at z 0.27 — in front of the brows (0.257) and mouth (0.255), so every
+      // mood rasterised the same PNG. The shell below stops at z 0.235, 5 mm proud of
+      // the face plane and 22 mm inside the brow line, so the expression parts stay
+      // open to the camera at every azimuth in the arc.
+      part(head, 'hijab-crown', box(0.56, 0.13, 0.55), m.accent, [0, 0.46, -0.045], parts);
+      part(head, 'hijab-left', box(0.10, 0.46, 0.495), m.accent, [-0.245, 0.20, -0.0125], parts);
+      part(head, 'hijab-right', box(0.10, 0.46, 0.495), m.accent, [0.245, 0.20, -0.0125], parts);
+      part(head, 'hijab-back', box(0.56, 0.50, 0.10), m.accent, [0, 0.22, -0.26], parts);
+      part(head, 'hijab-drape', box(0.52, 0.34, 0.20), m.accent, [0, 0.00, -0.24], parts);
       return;
     default:
       break;
@@ -288,7 +303,7 @@ function buildHair(
       part(head, 'cap-brim', box(0.44, 0.04, 0.20), m.accent, [0, 0.40, 0.30], parts);
       break;
     case 'helmet':
-      part(head, 'helmet', box(0.54, 0.24, 0.54), m.accent, [0, 0.44, 0.02], parts);
+      part(head, 'helmet', box(0.54, 0.16, 0.54), m.accent, [0, 0.475, 0.00], parts);
       break;
     case 'bald':
     default:

@@ -24,6 +24,10 @@ import type { CharacterLook } from './look';
 export const PORTRAIT_FOV = 22;
 export const PORTRAIT_DISTANCE = 4;
 
+/** Backdrop standoff from the head along the view axis, and its cover margin. */
+export const BACKDROP_BEHIND = 1.6;
+export const BACKDROP_OVERSCAN = 1.25;
+
 /** The established room azimuth, and how far a cutaway set may swing off it. */
 export const PORTRAIT_AZIMUTH_DEG = 45;
 export const PORTRAIT_AZIMUTH_SWING_DEG = 25;
@@ -242,20 +246,6 @@ export function buildPortraitScene(
   headCentre.y += 0.23 * look.height;
   headCentre.z += 0.05;
 
-  // Knee-high crop: the frame is head and shoulders, never a floating head.
-  const backdrop = new THREE.Mesh(
-    new THREE.PlaneGeometry(6, 6),
-    new THREE.MeshBasicMaterial({ color: 0xf5e9d3 })
-  );
-  backdrop.position.set(headCentre.x, headCentre.y, headCentre.z - 1.6);
-  scene.add(backdrop);
-
-  const key = new THREE.DirectionalLight(0xfff3df, 2.1);
-  key.position.set(1.6, headCentre.y + 1.1, 2.2);
-  scene.add(key);
-  const fill = new THREE.HemisphereLight(0xf5e9d3, 0x513f30, 1.15);
-  scene.add(fill);
-
   const camera = new THREE.PerspectiveCamera(
     PORTRAIT_FOV,
     options.width / Math.max(1, options.height),
@@ -264,6 +254,42 @@ export function buildPortraitScene(
   );
   camera.position.copy(portraitCameraPosition(headCentre, options.azimuthDeg));
   camera.lookAt(headCentre);
+  camera.updateMatrixWorld(true);
+
+  /*
+   * The backdrop is solved from the frustum, not eyeballed.
+   *
+   * It used to be a 6 x 6 plane stuck 1.6 m behind the head in world Z. At 45° its
+   * left edge projected to NDC -0.878 — inside the frame — and every portrait shipped
+   * with 15 fully transparent columns down the left side. Placing it on the view axis,
+   * square to the camera and sized from the frustum at that distance, makes coverage a
+   * property of the solve instead of a number someone has to keep big enough.
+   */
+  const view = new THREE.Vector3().subVectors(headCentre, camera.position).normalize();
+  const backdropDistance = PORTRAIT_DISTANCE + BACKDROP_BEHIND;
+  const halfHeight = Math.tan((PORTRAIT_FOV * Math.PI) / 360) * backdropDistance;
+  const halfWidth = halfHeight * camera.aspect;
+  const backdropSize = 2 * Math.max(halfWidth, halfHeight) * BACKDROP_OVERSCAN;
+
+  const backdrop = new THREE.Mesh(
+    new THREE.PlaneGeometry(backdropSize, backdropSize),
+    new THREE.MeshBasicMaterial({ color: 0xf5e9d3 })
+  );
+  backdrop.name = 'portrait-backdrop';
+  backdrop.position.copy(headCentre).addScaledVector(view, BACKDROP_BEHIND);
+  backdrop.quaternion.copy(camera.quaternion);
+  scene.add(backdrop);
+
+  const key = new THREE.DirectionalLight(0xfff3df, 2.1);
+  key.position.set(1.6, headCentre.y + 1.1, 2.2);
+  scene.add(key);
+  const fill = new THREE.HemisphereLight(0xf5e9d3, 0x513f30, 1.15);
+  scene.add(fill);
+
+  // Leave the scene render-ready and raycast-ready: the WebGL path updates world
+  // matrices itself, but any measurement taken off `buildPortraitScene` would silently
+  // read identity transforms and hit a backdrop that is not where it was placed.
+  scene.updateMatrixWorld(true);
 
   return { scene, camera, rig };
 }
