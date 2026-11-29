@@ -34,6 +34,8 @@ Both defects from the 2026-11-28 engine pass are fixed and the WebKit harness no
    the four moods *are* brow and mouth transforms, all four rasterised identical.
    Replaced with an open-face shell (crown, two cheek panels, back panel, drape) whose
    frontmost surface is z 0.235 — 5 mm proud of the face, 22 mm inside the brow line.
+   The cheek panels lean 8.6° in toward the jaw and run down to y 1.41 so they land on
+   the shoulder rather than stopping beside it.
 2. The backdrop was a 6×6 plane placed in world Z (`headCentre.z - 1.6`). At 45° its
    left edge projected to NDC −0.8778, i.e. inside the frame: `(1 − 0.8778)/2 × 256 ≈
    15` clear columns, which is exactly the 15 measured. It is now placed on the view
