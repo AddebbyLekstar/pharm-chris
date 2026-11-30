@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * Art direction switch.
@@ -190,6 +191,180 @@ export function bakeContactAO(root: THREE.Object3D, floorY = 0, falloff = 0.9): 
       mat.needsUpdate = true;
     }
   }
+}
+
+/**
+ * Collapse the static family materials of one group into one mesh per
+ * (family signature, shadow flags).
+ *
+ * The six kit families are already shared per family+colour, which is why the
+ * dressing lands in sixteen buckets. Sixteen buckets is still sixteen draw calls
+ * — and in the shadow pass, sixteen more. Colour is the only thing that differs
+ * between the buckets of one family, so fold it into the vertex colours (which
+ * the contact-AO pass already owns) and the family becomes one draw.
+ *
+ * Multiplication is exact: before, the shader did `familyColour * aoVertex`;
+ * after, the vertex carries `familyColour * aoVertex` and the material is white.
+ * Normals, UVs and the roughness map are untouched, so the pixels do not move.
+ *
+ * Runs after `bakeContactAO`, never before: a geometry that already has a colour
+ * attribute is skipped by the bake, so folding colour first would silently drop
+ * the contact gradient.
+ *
+ * Only family materials with no albedo map, no transparency and no emissive are
+ * eligible. Textured meshes (floor, counter, stock atlas, wallpaper), glass, the
+ * lamp/fridge practicals and the sign are left alone — their draw is the map,
+ * not the colour.
+ */
+export interface FlattenStats {
+  before: number;
+  after: number;
+}
+
+interface FlatBucket {
+  key: string;
+  material: THREE.MeshStandardMaterial;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  meshes: THREE.Mesh[];
+  geos: THREE.BufferGeometry[];
+}
+
+export function flattenStaticMaterials(
+  group: THREE.Object3D,
+  options: { skip?: Set<THREE.Object3D>; keepSources?: boolean } = {}
+): FlattenStats {
+  const skip = options.skip ?? new Set<THREE.Object3D>();
+  const keepSources = options.keepSources ?? false;
+  group.updateMatrixWorld(true);
+  const toLocal = new THREE.Matrix4().copy(group.matrixWorld).invert();
+
+  const buckets = new Map<string, FlatBucket>();
+  let before = 0;
+
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    const kind = obj as unknown as { isInstancedMesh?: boolean; isSkinnedMesh?: boolean };
+    if (!mesh.isMesh || kind.isInstancedMesh || kind.isSkinnedMesh) return;
+    // A hidden mesh already draws nothing; re-merging it would add a second copy
+    // of the same triangles (and the shell keeps named, hidden sources so the
+    // layout tests can still measure where a wall is).
+    if (!mesh.visible) return;
+    if (Array.isArray(mesh.material)) return;
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    if (!mat || mat.type !== 'MeshStandardMaterial') return;
+    // Family instances only. `material()` names every one of them kit-<family>.
+    if (!mat.name?.startsWith('kit-')) return;
+    if (mat.map || mat.normalMap || mat.alphaMap || mat.transparent) return;
+    if (mat.emissive && mat.emissive.getHex() !== 0) return;
+    if (mat.side !== THREE.FrontSide) return;
+    if (mesh.userData.flattened) return;
+    if (skip.has(mesh)) return;
+    const geo = mesh.geometry;
+    if (!geo?.attributes?.position || !geo.attributes.normal || !geo.attributes.uv) return;
+    // A draw range means something trims this mesh at runtime (shelf stock).
+    if (geo.drawRange.count !== Infinity) return;
+    if (mesh.morphTargetInfluences?.length) return;
+    if (mesh.children.length) return;
+    before++;
+
+    const key = [
+      mat.name,
+      mat.roughness.toFixed(3),
+      mat.metalness.toFixed(3),
+      mat.envMapIntensity.toFixed(3),
+      mesh.castShadow ? 'c' : '-',
+      mesh.receiveShadow ? 'r' : '-',
+    ].join('|');
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        key,
+        material: mat,
+        castShadow: mesh.castShadow,
+        receiveShadow: mesh.receiveShadow,
+        meshes: [],
+        geos: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.meshes.push(mesh);
+    bucket.geos.push(extractFlatGeometry(mesh, toLocal, mat.color));
+  });
+
+  let after = 0;
+  for (const bucket of buckets.values()) {
+    // A single mesh is already one draw; merging it would only churn buffers.
+    if (bucket.meshes.length < 2) {
+      for (const geo of bucket.geos) geo.dispose();
+      continue;
+    }
+    const merged = mergeGeometries(bucket.geos, false);
+    for (const geo of bucket.geos) geo.dispose();
+    if (!merged) continue;
+
+    const material = bucket.material.clone();
+    material.name = bucket.material.name;
+    material.color.setRGB(1, 1, 1);
+    material.vertexColors = true;
+    material.needsUpdate = true;
+
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.name = `flat-${bucket.material.name}-${after}`;
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
+    mesh.userData.flattened = true;
+
+    for (const source of bucket.meshes) {
+      if (keepSources) {
+        // Keep the authored node (and its name/bounds) as a zero-draw handle for
+        // the layout tests and for anything that measures the room by wall.
+        source.visible = false;
+      } else {
+        source.removeFromParent();
+        source.geometry.dispose();
+      }
+    }
+    group.add(mesh);
+    after++;
+  }
+
+  return { before, after };
+}
+
+/**
+ * One mesh's geometry in the group's frame, carrying its material colour in the
+ * vertex-colour slot. Non-indexed so merged boxes, cylinders and circles agree
+ * on an index; the triangle count does not change.
+ */
+function extractFlatGeometry(
+  mesh: THREE.Mesh,
+  toLocal: THREE.Matrix4,
+  color: THREE.Color
+): THREE.BufferGeometry {
+  const source = mesh.geometry;
+  const geo = source.index ? source.toNonIndexed() : source.clone();
+  geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(toLocal, mesh.matrixWorld));
+
+  const position = geo.getAttribute('position');
+  const existing = geo.getAttribute('color');
+  const colors = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    const k = existing ? existing.getX(i) : 1;
+    colors[i * 3] = k * color.r;
+    colors[i * 3 + 1] = k * color.g;
+    colors[i * 3 + 2] = k * color.b;
+  }
+
+  // Rebuild with exactly the four attributes the family material reads, so a
+  // stray uv2 or tangent on one source cannot make mergeGeometries bail.
+  const clean = new THREE.BufferGeometry();
+  clean.setAttribute('position', position);
+  clean.setAttribute('normal', geo.getAttribute('normal'));
+  clean.setAttribute('uv', geo.getAttribute('uv'));
+  clean.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.dispose();
+  return clean;
 }
 
 /** One call from the director once the renderer exists. */

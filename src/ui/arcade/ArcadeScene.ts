@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { quality } from './quality';
-import { LIGHTS, artVersion, bakeContactAO } from './art';
+import { LIGHTS, artVersion, bakeContactAO, flattenStaticMaterials } from './art';
 import { textures } from './textures';
 import { WALKABLE, ROOM, SHOP_W, SHOP_D, COUNTER, SHELF_BAYS, boundsFor, type Rect } from './layout';
 import { buildRoomShell } from './kit/roomShell';
@@ -80,6 +80,11 @@ export class ArcadeScene {
       // last means the vertex-colour gradient multiplies whatever map is present
       // instead of being overwritten by one.
       bakeContactAO(this.group, 0, 0.9);
+      // Fold each family's colour buckets into one mesh per family. The shell and
+      // the dressing are the two groups that rebuild on expansion, so they are the
+      // two that re-flatten; the facade's materials are textured or emissive and
+      // have nothing to fold.
+      this.flattenStaticGroups();
     }
     // Every pass above queues its ground quads; merge them once, after the last one.
     this.flushShadows();
@@ -636,6 +641,22 @@ export class ArcadeScene {
     this.group.add(buildDockMarkings());
   }
 
+  /**
+   * Fold every kit family's colour buckets into one mesh per family.
+   *
+   * Runs after the contact bake, because the bake skips a geometry that already
+   * carries vertex colours — folding first would drop the AO gradient. The clock's
+   * hands are vertex ranges inside the dressing's steel mesh, so that one mesh is
+   * excluded; its sibling steel props still merge into their own bucket.
+   */
+  private flattenStaticGroups(): void {
+    if (this.shell) flattenStaticMaterials(this.shell, { keepSources: true });
+    if (this.dressing) {
+      const hands = (this.dressing.userData.clockHands as Array<{ mesh: THREE.Object3D }> | undefined) ?? [];
+      flattenStaticMaterials(this.dressing, { skip: new Set(hands.map((hand) => hand.mesh)) });
+    }
+  }
+
   /** Queue a ground quad. Flushed into one mesh per opacity in flushShadows(). */
   private pushShadow(w: number, d: number, x: number, z: number, opacity: number, y: number): void {
     const geo = new THREE.PlaneGeometry(w, d);
@@ -722,6 +743,7 @@ export class ArcadeScene {
     // reads flatter than the room it stands in. The bake skips meshes that already
     // carry a colour attribute, so re-running only touches what was just built.
     if (artVersion() !== 'v1') bakeContactAO(this.group, 0, 0.9);
+    this.flattenStaticGroups();
   }
 
   public getWalkableBounds(): WalkableBounds {
