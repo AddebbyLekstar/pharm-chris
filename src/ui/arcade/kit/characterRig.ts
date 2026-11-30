@@ -143,6 +143,14 @@ export function buildCharacterRig(look: CharacterLook, options: RigOptions = {})
 
   // ---- Arms --------------------------------------------------------------
   const { leftArm, rightArm } = buildArms(look, body, parts, { top, skin });
+  // The folder the runner carries is a silhouette, not a detail: in the rig he used to
+  // be indistinguishable from any other shirt. Dark cover, cream paper, held across
+  // the chest on the right, and the right arm comes up to meet it.
+  if (look.carry === 'folder') {
+    rightArm.rotation.x = -0.55;
+    part(body, 'folder', box(0.34, 0.26, 0.04), mat(0x6b4a2f, 0.55), [0.26, 0.98, 0.28], parts, [0, 0, -0.22]);
+    part(body, 'folder-paper', box(0.30, 0.20, 0.02), mat(0xf2e6cf, 0.7), [0.25, 1.03, 0.30], parts, [0, 0, -0.22]);
+  }
   // ---- Legs --------------------------------------------------------------
   const { leftLeg, rightLeg } = buildLegs(look, root, parts, { bottom, shoes, skin });
 

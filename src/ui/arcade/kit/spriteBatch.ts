@@ -102,6 +102,13 @@ function srgb(r: number, g: number, b: number): readonly [number, number, number
 const CALM_OCHRE = srgb(0.78, 0.52, 0.18);
 const WARNING_BRICK = srgb(0.66, 0.2, 0.11);
 const BAR_TRACK = srgb(0.24, 0.17, 0.12);
+/**
+ * Cream keyline behind the track. Measured at 360x800 DPR2 the track is 4.2 CSS px
+ * tall, and over the dark sage shelving its brown (61,43,31) sits at 1.3:1 against the
+ * shelf (25,40,25) — the track vanished. A cream frame is 9.9:1 against the track and
+ * 3.6:1 against the terracotta floor, so one or the other edge always reads.
+ */
+const BAR_FRAME = srgb(0.95, 0.9, 0.79);
 const POINTER_OCHRE = srgb(0.86, 0.63, 0.26);
 const RING_OCHRE = srgb(0.9, 0.7, 0.34);
 
@@ -441,12 +448,25 @@ export class SpriteBatch {
   private readonly capacity: number;
   private readonly slots: BatchSlot[] = [];
   private readonly indexGeometry: THREE.BufferGeometry;
-  /** Body quads, then two bar quads and a pointer per customer, then the ring. */
+  /** Body quads, then three bar quads and a pointer per customer, then the ring. */
   private readonly bodyQuads: number;
   private readonly barQuadBase: number;
+  private readonly barQuadsPerCustomer = 3;
   private readonly pointerQuadBase: number;
   private readonly ringQuadBase: number;
   private readonly quadTotal: number;
+  /**
+   * Quad offsets for the overlay geometry, public so tests and probes read the layout
+   * instead of repeating the arithmetic. Bar quads run frame, track, fill.
+   */
+  public readonly layout: {
+    bodyQuads: number;
+    barQuadBase: number;
+    barQuadsPerCustomer: number;
+    pointerQuadBase: number;
+    ringQuadBase: number;
+    quadTotal: number;
+  };
 
   constructor(capacity = 16, options: SpriteBatchOptions = {}) {
     this.capacity = Math.max(1, Math.floor(capacity));
@@ -457,9 +477,17 @@ export class SpriteBatch {
 
     this.bodyQuads = this.capacity;
     this.barQuadBase = this.bodyQuads;
-    this.pointerQuadBase = this.bodyQuads * 3;
-    this.ringQuadBase = this.bodyQuads * 4;
+    this.pointerQuadBase = this.bodyQuads * (1 + this.barQuadsPerCustomer);
+    this.ringQuadBase = this.bodyQuads * (2 + this.barQuadsPerCustomer);
     this.quadTotal = this.ringQuadBase + RING_SEGMENTS;
+    this.layout = {
+      bodyQuads: this.bodyQuads,
+      barQuadBase: this.barQuadBase,
+      barQuadsPerCustomer: this.barQuadsPerCustomer,
+      pointerQuadBase: this.pointerQuadBase,
+      ringQuadBase: this.ringQuadBase,
+      quadTotal: this.quadTotal,
+    };
 
     const quads = this.quadTotal;
     const positions = new Float32Array(quads * 4 * 3);
@@ -650,6 +678,20 @@ export class SpriteBatch {
     let serving: ArcadeCustomer | null = null;
     let nextCustomer: ArcadeCustomer | null = null;
 
+    // Who is closest to walking out? One pass, no allocation, before anything is
+    // drawn: the UI only needs one name for "this is the one about to leave".
+    let urgentSlot = -1;
+    let urgentRatio = 0.45;
+    for (let i = 0; i < count; i++) {
+      const c = this.slots[i].customer;
+      if (c.state !== 'queued' || c.patienceMax <= 0) continue;
+      const ratio = c.patienceRatio;
+      if (ratio < urgentRatio) {
+        urgentRatio = ratio;
+        urgentSlot = i;
+      }
+    }
+
     for (let i = 0; i < count; i++) {
       const { customer, cell } = this.slots[i];
       const height = SPRITE_WORLD_HEIGHT * customer.look.height;
@@ -705,21 +747,43 @@ export class SpriteBatch {
         hideQuad(positions, i);
       }
 
-      // Patience: a thin bar just above the hair. Track and fill are two quads in
-      // this same geometry, white atlas cell, colour per vertex — no second draw,
-      // no DOM, and it cannot fall out of sync with the sim's fuse.
-      const track = i * 2 + this.barQuadBase;
-      const fill = track + 1;
+      // Patience: a bar just above the hair. Frame, track and fill are three quads in
+      // this same geometry, white atlas cell, colour per vertex — no second draw, no
+      // DOM, and it cannot fall out of sync with the sim's fuse.
+      const frame = i * this.barQuadsPerCustomer + this.barQuadBase;
+      const track = frame + 1;
+      const fill = frame + 2;
       if (customer.patienceMax > 0 && customer.state !== 'leaving') {
         const ratio = customer.patienceRatio;
         const barW = height * 0.42;
-        const trackH = height * 0.042;
+        const trackH = height * 0.052;
+        const pad = trackH * 0.3;
         // A hand's width above the hair, so it never reads as a hairline.
-        bottom.copy(at).addScaledVector(upAxis, height + 0.2);
+        bottom.copy(at).addScaledVector(upAxis, height + 0.185);
+
+        // Cream frame, drawn a hair behind the track and proud of it on every side.
+        // Against a light floor the dark track draws the line; against a dark shelf
+        // the frame does. One of the two always has contrast.
+        barBase.copy(bottom).addScaledVector(upAxis, -pad).addScaledVector(back, -0.03);
+        writeBar(positions, frame, barBase, upAxis, right, barW + pad * 2, 0, barW + pad * 2, trackH + pad * 2);
+        let fr = BAR_FRAME[0];
+        let fg = BAR_FRAME[1];
+        let fb = BAR_FRAME[2];
+        if (i === urgentSlot) {
+          // The queued customer closest to walking out breathes: the frame swings
+          // from cream to the lost-sale brick and back, about once a second. One cue,
+          // on the bar they are already watching — the pointer still means "next".
+          const k = (0.5 - 0.5 * Math.cos(time * 6.6)) * 0.85;
+          fr += (WARNING_BRICK[0] - fr) * k;
+          fg += (WARNING_BRICK[1] - fg) * k;
+          fb += (WARNING_BRICK[2] - fb) * k;
+        }
+        setQuadColor(colors, frame, fr, fg, fb);
+
         writeBar(positions, track, bottom, upAxis, right, barW, 0, barW, trackH);
         setQuadColor(colors, track, BAR_TRACK[0], BAR_TRACK[1], BAR_TRACK[2]);
 
-        const inset = trackH * 0.18;
+        const inset = trackH * 0.16;
         const inner = barW - inset * 2;
         const filled = inner * Math.max(0.012, ratio);
         // Nudge the fill toward the camera: both quads are coplanar, and at 60 px
@@ -747,6 +811,7 @@ export class SpriteBatch {
           CALM_OCHRE[2] + (WARNING_BRICK[2] - CALM_OCHRE[2]) * heat,
         );
       } else {
+        hideQuad(positions, frame);
         hideQuad(positions, track);
         hideQuad(positions, fill);
       }
@@ -777,8 +842,10 @@ export class SpriteBatch {
 
     for (let i = count; i < this.capacity; i++) {
       hideQuad(positions, i);
-      hideQuad(positions, i * 2 + this.barQuadBase);
-      hideQuad(positions, i * 2 + this.barQuadBase + 1);
+      const bar = i * this.barQuadsPerCustomer + this.barQuadBase;
+      hideQuad(positions, bar);
+      hideQuad(positions, bar + 1);
+      hideQuad(positions, bar + 2);
       hideQuad(positions, i + this.pointerQuadBase);
     }
 
@@ -797,7 +864,7 @@ export class SpriteBatch {
       const at = customer.mesh.position;
       bottom
         .copy(at)
-        .addScaledVector(upAxis, height + 0.2 + height * 0.042 + height * 0.075 + bob)
+        .addScaledVector(upAxis, height + 0.185 + height * 0.09 + bob)
         .addScaledVector(back, 0.02);
       const half = height * 0.035;
       bl.copy(bottom).addScaledVector(right, -half);

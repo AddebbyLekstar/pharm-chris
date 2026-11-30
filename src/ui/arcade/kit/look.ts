@@ -482,6 +482,14 @@ export function archetypeLook(
         headpiece: null,
         build: round2(0.93 + r() * 0.04),
         height: round2(1 + r() * 0.06),
+        // Pinned, not rolled. A cream shirt is the same value as the terracotta floor
+        // (1.7:1): at 40 px the runner's body dissolved and left a floating tie. Indigo
+        // separates from floor (3.3:1) and wall (2.6:1), navy trousers keep the hem
+        // dark, and the ochre tie is the warm vertical that survives the atlas (3.4:1
+        // on the shirt).
+        top: 0x44536b,
+        bottom: 0x2b3542,
+        accent: 0xd9a24a,
         beard: false,
         glasses: r() < 0.16,
         bag: false,
