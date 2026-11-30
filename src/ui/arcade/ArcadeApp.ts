@@ -244,6 +244,9 @@ export class ArcadeApp {
     (window as unknown as Record<string, unknown>).pharmChris = {
       run: this.run,
       director: this.director,
+      // The HUD itself, so a layout gate can open the real drawer and the real
+      // day ledger instead of a fixture of them.
+      hud: this.hud,
       telemetry: this.telemetry,
       // Enough of three to raycast against the live scene from a probe without
       // exposing the whole namespace (which would defeat tree-shaking).

@@ -72,16 +72,18 @@ export const hudShellHtml = (): string => `
       <div id="pharm-hour" aria-hidden="true"></div>
       <div id="pharm-weather" aria-hidden="true"></div>
       <div id="pharm-shutter" aria-hidden="true"></div>
-      <div class="hint"><span id="hud-hint">WASD / drag to move — hold still on a zone to act</span></div>
-      <div id="pharm-stance" role="group" aria-label="Counter pricing">
-        <span class="lab">PRICE</span>
-        <button type="button" data-stance="under">−12%</button>
-        <button type="button" data-stance="fair" class="on">LIST</button>
-        <button type="button" data-stance="premium">+18%</button>
-        <em id="pharm-stance-note">list price</em>
+      <div class="hud-bottom">
+        <div class="hint"><span id="hud-hint">WASD / drag to move — hold still on a zone to act</span></div>
+        <div id="pharm-stance" role="group" aria-label="Counter pricing">
+          <span class="lab">PRICE</span>
+          <button type="button" data-stance="under">−12%</button>
+          <button type="button" data-stance="fair" class="on">LIST</button>
+          <button type="button" data-stance="premium">+18%</button>
+          <em id="pharm-stance-note">list price</em>
+        </div>
+        <div id="pharm-rush" aria-live="polite"><b>EVENING RUSH</b><span id="pharm-rush-sub">the street is coming</span></div>
+        <button id="pharm-invest-btn">INVEST<span class="badge" id="hud-invest-hint">licences · staff · upgrades</span></button>
       </div>
-      <div id="pharm-rush" aria-live="polite"><b>EVENING RUSH</b><span id="pharm-rush-sub">the street is coming</span></div>
-      <button id="pharm-invest-btn">INVEST<span class="badge" id="hud-invest-hint">licences · staff · upgrades</span></button>
       <div id="pharm-drawer">
         <header><h3>Store Investment</h3><button class="buy ghost hud-icon-btn" id="pharm-drawer-close" aria-label="Close investment drawer">×</button></header>
         <div class="body" id="pharm-drawer-body"></div>
@@ -211,6 +213,13 @@ export const hudCss = (): string => `
         --pharm-shadow: 0 1px 0 rgba(43, 33, 25, 0.3), 0 5px 14px rgba(40, 25, 12, 0.28);
       }
       #pharm-hud {
+        /* One place the notch and the home indicator are read. Suites can
+           override these four vars to simulate an iPhone inset. */
+        --safe-top: env(safe-area-inset-top, 0px);
+        --safe-right: env(safe-area-inset-right, 0px);
+        --safe-bottom: env(safe-area-inset-bottom, 0px);
+        --safe-left: env(safe-area-inset-left, 0px);
+        --hud-gutter: 10px;
         position: absolute; inset: 0; pointer-events: none; z-index: 10;
         font-family: var(--pharm-body);
         font-variant-numeric: tabular-nums;
@@ -221,7 +230,7 @@ export const hudCss = (): string => `
 
       /* ---- top cluster: one ledger band, the sign, then toasts ---- */
       #pharm-hud .hud-top {
-        position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: calc(10px + env(safe-area-inset-left, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); z-index: 12;
+        position: absolute; top: calc(var(--hud-gutter) + var(--safe-top)); left: calc(var(--hud-gutter) + var(--safe-left)); right: calc(var(--hud-gutter) + var(--safe-right)); z-index: 12;
         display: flex; flex-direction: column; align-items: stretch; gap: 10px;
         pointer-events: none;
       }
@@ -297,7 +306,7 @@ export const hudCss = (): string => `
       #pharm-objective span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
       #pharm-objective .hud-skip {
         flex: none; pointer-events: auto; margin-left: 10px;
-        min-height: 28px; padding: 4px 8px;
+        min-height: 44px; min-width: 44px; padding: 4px 8px;
         background: transparent;
         border: 1px solid var(--pharm-ink); border-radius: 2px;
         color: var(--pharm-ink);
@@ -329,21 +338,37 @@ export const hudCss = (): string => `
       }
       @keyframes pharm-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
-      /* ---- bottom strip ---- */
+      /* ---- bottom rail ---------------------------------------------------
+         One grid owns the whole bottom band: the hint above, the stance on
+         the left and INVEST on the right. Before this, the three were placed
+         with independent bottom offsets, so every font or safe-area change
+         moved them into each other. In the grid they cannot overlap: rows and
+         columns are solved, not guessed.
+         ------------------------------------------------------------------ */
+      #pharm-hud .hud-bottom {
+        position: absolute; z-index: 14; pointer-events: none;
+        left: calc(var(--hud-gutter) + var(--safe-left));
+        right: calc(var(--hud-gutter) + var(--safe-right));
+        bottom: calc(var(--hud-gutter) + var(--safe-bottom));
+        display: grid; gap: 8px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: 'hint hint' 'stance invest';
+        align-items: end;
+      }
       #pharm-hud .hint {
-        position: absolute; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%);
+        grid-area: hint; justify-self: stretch; box-sizing: border-box;
         background-color: var(--pharm-paper);
         background-image: var(--pharm-grain);
         background-size: 3px 3px, 5px 5px;
         border: 1px solid var(--pharm-ink); border-radius: 2px;
         padding: 5px 12px;
         color: var(--pharm-ink-soft);
-        font-size: 0.72rem; font-weight: 600; letter-spacing: 0.015em;
-        text-align: center; max-width: calc(100% - 260px);
+        font-size: 0.72rem; line-height: 1.3; font-weight: 600; letter-spacing: 0.015em;
+        text-align: center; max-width: 100%;
         box-shadow: var(--pharm-shadow);
       }
       #pharm-invest-btn {
-        position: absolute; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 14; pointer-events: auto;
+        grid-area: invest; justify-self: end; align-self: end;
         min-height: 52px; min-width: 52px; padding: 0 18px;
         border: 1px solid var(--pharm-ink); border-radius: 3px;
         background: linear-gradient(180deg, #b5552c, var(--pharm-terracotta) 58%, var(--pharm-terracotta-deep));
@@ -352,7 +377,7 @@ export const hudCss = (): string => `
         font-weight: 700; font-size: 0.86rem; letter-spacing: 0.14em; text-transform: uppercase;
         text-shadow: 0 1px 0 rgba(43, 33, 25, 0.35);
         box-shadow: 0 2px 0 var(--pharm-ink), 0 8px 18px rgba(40, 25, 12, 0.4);
-        cursor: pointer;
+        cursor: pointer; pointer-events: auto;
       }
       #pharm-invest-btn:hover { background: linear-gradient(180deg, #bd5c31, #af4d26 58%, var(--pharm-terracotta-deep)); }
       #pharm-invest-btn:active { transform: translateY(2px); box-shadow: 0 0 0 var(--pharm-ink), 0 4px 10px rgba(40, 25, 12, 0.35); }
@@ -362,13 +387,23 @@ export const hudCss = (): string => `
         font-size: 0.56rem; font-weight: 600; letter-spacing: 0.06em;
         text-transform: none; opacity: 0.85;
       }
-      /* Phones: the hint moves above the action row instead of sitting under INVEST,
-         and the action button shrinks so the two never collide at 320-430px. */
+      /* Phones: the hint stays a readable line and INVEST gives up its label
+         width before the stance panel does — the price buttons are the game. */
       @media (max-width: 560px) {
-        #pharm-hud .hint { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); transform: none; max-width: none; font-size: 0.66rem; padding: 4px 10px; }
+        #pharm-hud .hint { font-size: 0.66rem; padding: 5px 10px; }
         #pharm-invest-btn { padding: 0 12px; font-size: 0.78rem; }
         #pharm-invest-btn .badge { font-size: 0.54rem; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #pharm-debug { bottom: 132px; }
+      }
+      /* Short landscape: chip band and tutorial strip move to the left edge so
+         the top-right shelf bay (which projects under the centre strip) stays
+         visible, and the hint rides above the stance instead of across the
+         bottom-centre where the cold-chain bay projects. */
+      @media (orientation: landscape) and (max-height: 560px) {
+        #pharm-hud .hud-top { align-items: flex-start; }
+        #pharm-hud .topbar, #pharm-hud #pharm-objective, #pharm-hud #pharm-toasts { align-self: flex-start; }
+        #pharm-hud .hud-bottom { grid-template-areas: 'hint invest' 'stance invest'; }
+        #pharm-hud .hint { justify-self: start; width: max-content; text-align: left; }
       }
       /* Narrow phones: six stats become a 3 x 2 ledger, equal cells, no ragged wrap. */
       @media (max-width: 430px) {
@@ -387,7 +422,7 @@ export const hudCss = (): string => `
 
       /* ---- investment drawer: a paper ledger on cream stock ---- */
       #pharm-drawer {
-        position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 92vw);
+        position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 92vw); max-width: 100%;
         background-color: var(--pharm-paper);
         background-image: var(--pharm-grain);
         background-size: 3px 3px, 5px 5px;
@@ -398,8 +433,10 @@ export const hudCss = (): string => `
       }
       #pharm-drawer.open { display: flex; }
       #pharm-drawer header {
+        flex: none;
         display: flex; justify-content: space-between; align-items: center;
-        padding: 10px 12px; border-bottom: 1px solid var(--pharm-ink);
+        padding: calc(10px + var(--safe-top, 0px)) 12px 10px;
+        border-bottom: 1px solid var(--pharm-ink);
         background: rgba(43, 33, 25, 0.05);
       }
       #pharm-drawer header h3 {
@@ -407,7 +444,17 @@ export const hudCss = (): string => `
         font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase;
         color: var(--pharm-ink);
       }
-      #pharm-drawer .body { overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      /* The body is the scroller, not the drawer. A flex child defaults to
+         min-height:auto, which is what let a long licence list push the last
+         cards past the screen edge instead of scrolling. */
+      #pharm-drawer .body {
+        flex: 1 1 auto; min-height: 0;
+        overflow-y: auto; overflow-x: hidden;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain; touch-action: pan-y;
+        padding: 12px 12px calc(12px + var(--safe-bottom, 0px));
+        display: flex; flex-direction: column; gap: 10px;
+      }
       #pharm-drawer .card {
         background-color: var(--pharm-paper-hi);
         background-image: var(--pharm-grain);
@@ -425,13 +472,15 @@ export const hudCss = (): string => `
       #pharm-drawer .item {
         display: flex; justify-content: space-between; gap: 8px; align-items: center;
         padding: 6px 0; border-bottom: 1px dashed rgba(43, 33, 25, 0.16);
+        min-width: 0;
       }
       #pharm-drawer .item:last-child { border-bottom: none; }
+      #pharm-drawer .item > div:first-child { min-width: 0; overflow-wrap: anywhere; }
       #pharm-drawer .item .t { font-size: 0.8rem; font-weight: 700; color: var(--pharm-ink); letter-spacing: -0.005em; }
       #pharm-drawer .item .s { font-size: 0.68rem; color: var(--pharm-ink-soft); line-height: 1.35; }
       #pharm-drawer .item .s .owned-licence { color: var(--pharm-denim); font-weight: 600; }
       #pharm-drawer button.buy {
-        min-height: 38px; padding: 6px 10px; border-radius: 2px;
+        flex: none; min-height: 44px; padding: 6px 10px; border-radius: 2px;
         border: 1px solid var(--pharm-ink);
         font-family: var(--pharm-body); font-weight: 700; font-size: 0.7rem;
         letter-spacing: 0.04em;
@@ -450,16 +499,16 @@ export const hudCss = (): string => `
       }
       #pharm-drawer button.ghost:hover { background: rgba(43, 33, 25, 0.07); }
       #pharm-drawer button.hud-icon-btn {
-        min-height: 34px; min-width: 34px; padding: 0; font-size: 1rem; letter-spacing: 0;
+        min-height: 44px; min-width: 44px; padding: 0; font-size: 1rem; letter-spacing: 0;
       }
-      #pharm-drawer input[type=range] { width: 100%; accent-color: var(--pharm-terracotta); }
+      #pharm-drawer input[type=range] { width: 100%; min-height: 44px; accent-color: var(--pharm-terracotta); }
 
       /* ---- modals ---- */
       #pharm-modal-host {
         position: fixed; inset: 0; z-index: 70; display: none;
         align-items: center; justify-content: center;
         background: rgba(26, 17, 10, 0.74); backdrop-filter: blur(5px);
-        pointer-events: auto; padding: 16px;
+        pointer-events: auto; padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
         font-family: var(--pharm-body); font-variant-numeric: tabular-nums;
       }
       #pharm-modal-host.open { display: flex; }
@@ -536,15 +585,18 @@ export const hudCss = (): string => `
       /* ---- day-close ledger: the screen that explains the game ---- */
       /* Counter pricing: three honest positions, and the reason for the current margin. */
       #pharm-stance {
-        position: absolute; left: calc(12px + env(safe-area-inset-left, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        grid-area: stance; justify-self: start; align-self: end;
         z-index: 14; pointer-events: auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
-        padding: 5px 8px 5px 9px; border: 1px solid var(--pharm-ink); border-radius: 3px;
+        min-height: 52px; box-sizing: border-box;
+        padding: 4px 7px 4px 8px; border: 1px solid var(--pharm-ink); border-radius: 3px;
         background: rgba(244, 234, 216, 0.94); box-shadow: 0 2px 0 rgba(43, 33, 25, 0.5);
         font-family: var(--pharm-body); color: var(--pharm-ink);
       }
       #pharm-stance .lab { font-size: 0.5rem; letter-spacing: 0.16em; opacity: 0.6; margin-right: 2px; }
+      /* 44 x 44 is the touch floor, not a style choice: the three price buttons
+         were 38 x 30 on a phone and missed taps decided the margin. */
       #pharm-stance button {
-        min-height: 32px; min-width: 42px; padding: 0 7px;
+        min-height: 44px; min-width: 44px; padding: 0 8px;
         border: 1px solid rgba(43, 33, 25, 0.35); border-radius: 2px;
         background: transparent; color: var(--pharm-ink);
         font-family: inherit; font-weight: 700; font-size: 0.62rem; letter-spacing: 0.04em;
@@ -553,19 +605,18 @@ export const hudCss = (): string => `
       #pharm-stance button.on { background: var(--pharm-ink); color: var(--pharm-cream); border-color: var(--pharm-ink); }
       #pharm-stance em { font-style: normal; font-size: 0.52rem; line-height: 1.1; opacity: 0.68; max-width: 96px; }
       @media (max-width: 560px) {
-        /* Above the hint strip, which itself sits above the action row. */
-        #pharm-stance { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); padding: 4px 6px; gap: 3px; }
         /* The stance blurb repeats the selected button, so it stays hidden — but a
            market move (a rival's price war) is not on any button, so that line shows. */
         #pharm-stance em { display: none; }
-        #pharm-stance em.cond { display: block; flex-basis: 100%; max-width: none; font-size: 0.5rem; }
-        #pharm-stance button { min-width: 38px; min-height: 30px; font-size: 0.58rem; }
+        #pharm-stance em.cond { display: block; flex-basis: 100%; max-width: none; font-size: 0.5rem; line-height: 1.2; }
+        #pharm-stance button { padding: 0 6px; font-size: 0.58rem; }
       }
 
-      /* Evening rush: one window a day, announced, +12% on every sale. */
+      /* Evening rush: one window a day, announced, +12% on every sale.
+         Anchored to the rail it lives in, so it always clears the controls
+         below it no matter how tall the stance panel gets. */
       #pharm-rush {
-        /* Bottom-centre: the top third belongs to the day HUD and the tutorial. */
-        position: absolute; left: 50%; bottom: calc(176px + env(safe-area-inset-bottom, 0px));
+        position: absolute; left: 50%; bottom: calc(100% + 8px);
         transform: translate(-50%, 8px); z-index: 15;
         display: flex; flex-direction: column; align-items: center; gap: 1px;
         padding: 6px 16px; border: 1px solid var(--pharm-ink); border-radius: 2px;
@@ -602,7 +653,7 @@ export const hudCss = (): string => `
       #pharm-modal-host .modal.story .choices { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
       #pharm-modal-host .modal.story .choices button {
         display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-        width: 100%; flex: none; min-height: 0; padding: 9px 11px; text-align: left;
+        width: 100%; flex: none; min-height: 44px; padding: 9px 11px; text-align: left;
         border: 1px solid var(--pharm-ink); border-radius: 2px;
         background: transparent; color: var(--pharm-ink); box-shadow: none;
         text-transform: none; letter-spacing: 0; font-family: var(--pharm-body); cursor: pointer;
@@ -666,8 +717,17 @@ export const hudCss = (): string => `
       }
 
       #pharm-day-report {
-        position: absolute; left: 50%; top: max(26%, 180px); transform: translate(-50%, -10px) scale(0.98);
-        width: min(330px, calc(100vw - 28px));
+        position: absolute; left: 50%; top: 50%;
+        transform: translate(-50%, calc(-50% + 6px)) scale(0.98);
+        width: min(330px, calc(100vw - 24px));
+        /* Centred with a height cap: the ledger used to start at 26 % of the
+           screen and grow downwards, so a big-number day ran off the bottom
+           edge with no way to scroll to the last lines. */
+        max-height: calc(100% - 24px - var(--safe-top) - var(--safe-bottom));
+        overflow-y: auto; overflow-x: hidden;
+        box-sizing: border-box;
+        overscroll-behavior: contain; touch-action: pan-y;
+        -webkit-overflow-scrolling: touch;
         background-color: var(--pharm-paper);
         background-image: var(--pharm-grain);
         background-size: 3px 3px, 5px 5px;
@@ -678,16 +738,16 @@ export const hudCss = (): string => `
         z-index: 18; pointer-events: none;
         opacity: 0; transition: opacity 0.18s ease, transform 0.18s ease;
       }
-      #pharm-day-report.open { opacity: 1; pointer-events: auto; transform: translate(-50%, 0) scale(1); }
+      #pharm-day-report.open { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
       #pharm-day-report header {
-        display: flex; justify-content: space-between; align-items: baseline;
+        display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap;
         font-size: 0.86rem; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase;
         border-bottom: 1px solid var(--pharm-ink-faint); padding-bottom: 6px; margin-bottom: 6px;
       }
       #pharm-day-report header .muted { font-size: 0.62rem; font-weight: 600; color: var(--pharm-ink-soft); text-transform: none; letter-spacing: 0; }
-      #pharm-day-report .line { display: flex; justify-content: space-between; gap: 10px; font-size: 0.7rem; padding: 2px 0; }
-      #pharm-day-report .line span { color: var(--pharm-ink-soft); }
-      #pharm-day-report .line b { font-variant-numeric: tabular-nums; }
+      #pharm-day-report .line { display: flex; justify-content: space-between; gap: 10px; font-size: 0.7rem; padding: 2px 0; min-width: 0; }
+      #pharm-day-report .line span { color: var(--pharm-ink-soft); min-width: 0; overflow-wrap: anywhere; }
+      #pharm-day-report .line b { font-variant-numeric: tabular-nums; white-space: nowrap; }
       #pharm-day-report .line.total { border-top: 1px solid var(--pharm-ink-faint); margin-top: 4px; padding-top: 5px; font-size: 0.78rem; font-weight: 800; }
       #pharm-day-report .line.total span { color: var(--pharm-ink); font-weight: 700; }
       #pharm-day-report .in { color: #2f6b34; }
@@ -759,6 +819,8 @@ export class ArcadeStoreHud {
   private dayReportEl!: HTMLElement;
   private dayReportTimer: number | null = null;
   private lastObjective = '';
+  /** Last margin note painted; the note is a currency sink like any other. */
+  private lastStanceNote = '';
   private lastKey = '';
   private lastTrustBand = 100;
 
@@ -906,7 +968,8 @@ export class ArcadeStoreHud {
       el.classList.toggle('on', el.dataset.stance === stance);
       el.title = PRICE_STANCE[el.dataset.stance as PriceStance].blurb;
     }
-    this.stanceNote.textContent = this.run.marginNote;
+    this.lastStanceNote = this.run.marginNote;
+    setNairaText(this.stanceNote, this.lastStanceNote);
     // On a phone the note line is hidden unless the street itself has moved —
     // then it is the one thing the buttons cannot tell you.
     this.stanceNote.classList.toggle('cond', /GreenCross/.test(this.run.marginNote));
@@ -1036,7 +1099,7 @@ export class ArcadeStoreHud {
     // The margin reason changes without a click: a price war expires, GreenCross
     // opens, the rush starts. Keep the note honest even when the player does not
     // touch the buttons.
-    if (this.stanceNote && this.stanceNote.textContent !== this.run.marginNote) {
+    if (this.stanceNote && this.lastStanceNote !== this.run.marginNote) {
       this.setStanceUi(this.run.priceStance);
     }
   }
