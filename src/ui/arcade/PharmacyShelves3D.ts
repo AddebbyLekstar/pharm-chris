@@ -6,7 +6,7 @@ import { material, practical } from './kit/materials';
 import { mergeRig } from './mergeMeshes';
 import { Product } from '../../sim/types';
 import { artVersion } from './art';
-import { textures, shelfLabelAtlas, shelfLabelUV, medicineAtlas } from './textures';
+import { textures, shelfLabelAtlas, shelfLabelUV, medicineAtlas, medicineCellUV } from './textures';
 
 export function normalizeCategory(cat: string): string {
   const c = (cat || '').toLowerCase().replace(/[^a-z]/g, '');
@@ -36,7 +36,13 @@ export class PharmacyShelves3D {
     position: new THREE.Vector3(bay.x, 0, bay.z),
     capacity: bay.category === 'cold_chain' ? 20 : 30,
   }));
-  private displayBoxMeshes: Map<string, THREE.InstancedMesh> = new Map();
+  /**
+   * Per-bay stock mesh plus the vertex index at which each facing ends. The draw
+   * range replaces the instance count the old InstancedMesh exposed: same trim
+   * behaviour as stock sells down, one merged mesh instead of 32 instances of one
+   * box.
+   */
+  private stockMeshes: Map<string, { mesh: THREE.Mesh; cumulative: number[] }> = new Map();
   private capacity: number = 30;
 
   constructor(initialProducts?: Product[]) {
@@ -173,68 +179,94 @@ export class PharmacyShelves3D {
         labelGeos.push(geo);
       }
 
-      // Stock: one InstancedMesh per bay, two rows deep and four tiers high.
+      // Stock: one merged mesh per bay, five products across, two rows deep and
+      // four tiers high.
       //
-      // Three packs across on one shallow row read as a display model, not a shop
-      // that has been stocked: 32 packs per bay, with per-instance tint and height,
-      // is what makes the shelf read full from across the room while staying ONE
-      // draw call. The front row is written first so updateVisuals() trims the back
-      // row first as stock sells down.
+      // This was an InstancedMesh of one box, which is exactly what it looked
+      // like: 32 copies of the same carton at the same size, so a stocked bay
+      // read as a texture repeat rather than as stock. It is now a merged mesh of
+      // 32 facings drawn from six pack designs at five shapes and heights, with
+      // the label cell baked into each facing's UVs. One draw call per bay either
+      // way (instancing and merging cost the same here), but the bay now reads as
+      // five different products at 40 px — which was the note on the review.
       const COLS = 4;
       const TIERS = 4;
       const ROWS = 2;
-      const total = COLS * TIERS * ROWS;
-      const boxGeo = chamferBox(0.33, 0.2, 0.26, 0.015);
-      // Each bay samples its own quadrant of ONE label atlas. The quadrant is baked
-      // into this bay's UVs, not into a cloned texture: four texture clones meant
-      // four GPU uploads of the same 1 MB image (5.3 MB each at 1024 with mips),
-      // which alone put the phone 16 MB over its texture budget.
+      /** The pack shapes: a carton, a syrup box, a slim bottle carton, a flat pack, a strip pack. */
+      const PACKS: Array<{ w: number; h: number; d: number }> = [
+        { w: 0.3, h: 0.22, d: 0.24 },
+        { w: 0.2, h: 0.3, d: 0.2 },
+        { w: 0.145, h: 0.25, d: 0.145 },
+        { w: 0.34, h: 0.145, d: 0.24 },
+        { w: 0.25, h: 0.18, d: 0.22 },
+      ];
       const atlas = surf ? medicineAtlas() : null;
       const bayIndex = Math.max(0, this.shelfConfigs.findIndex((c) => c.category === conf.category));
-      if (atlas) {
-        const uv = boxGeo.getAttribute('uv') as THREE.BufferAttribute;
-        const ou = (bayIndex % 2) * 0.5;
-        const ov = bayIndex < 2 ? 0.5 : 0;
-        for (let i = 0; i < uv.count; i++) {
-          uv.setXY(i, uv.getX(i) * 0.5 + ou, uv.getY(i) * 0.5 + ov);
-        }
-        uv.needsUpdate = true;
-      }
-      const boxMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.38,
-        vertexColors: false,
-        map: atlas,
-      });
-      const instanced = new THREE.InstancedMesh(boxGeo, boxMat, total);
-      const matrix = new THREE.Matrix4();
+      const stockGeos: THREE.BufferGeometry[] = [];
+      /** Vertex index at which each facing ends, so updateVisuals() can trim the bay. */
+      const cumulative: number[] = [];
       const tint = new THREE.Color();
       const white = new THREE.Color(0xffffff);
       const base = new THREE.Color(conf.color);
-      let index = 0;
+      let vertices = 0;
       for (let row = 0; row < ROWS; row++) {
         for (let tier = 0; tier < TIERS; tier++) {
           for (let col = 0; col < COLS; col++) {
-            const xOffset = (col - (COLS - 1) / 2) * 0.36;
-            const yOffset = 0.56 + tier * 0.55;
-            const zOffset = facing * (0.17 - row * 0.34);
-            const scaleY = 0.8 + ((tier * COLS + col + row) % 4) * 0.12;
-            matrix.makeTranslation(xOffset, yOffset, zOffset);
-            matrix.scale(new THREE.Vector3(0.94, scaleY, 0.92));
-            instanced.setMatrixAt(index, matrix);
-            // Bays read as their category colour, but never as a solid block of it.
-            tint.copy(base).lerp(white, 0.52 + ((tier + col) % 3) * 0.14);
-            instanced.setColorAt(index, tint);
-            index++;
+            // A 5-stride walk through the six designs: no two adjacent facings on
+            // a shelf are the same product, and no bay repeats its neighbour's
+            // sequence because the start point is offset by the bay index.
+            const k = tier * COLS + col + row * (COLS * TIERS);
+            const design = (k * 5 + bayIndex * 2) % 6;
+            const pack = PACKS[design % PACKS.length];
+            const scaleY = 0.94 + ((tier * 3 + col) % 3) * 0.05;
+            const h = pack.h * scaleY;
+            const geo = chamferBox(pack.w, h, pack.d, 0.008);
+            if (atlas) {
+              const cell = medicineCellUV(design);
+              const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+              for (let i = 0; i < uv.count; i++) {
+                uv.setXY(i, cell.u0 + uv.getX(i) * (cell.u1 - cell.u0), cell.v0 + uv.getY(i) * (cell.v1 - cell.v0));
+              }
+              uv.needsUpdate = true;
+            }
+            // Bays read as their category colour, but never as a solid block of
+            // it: every facing is its own tint, so the shelf has depth.
+            tint.copy(base).lerp(white, 0.5 + ((tier + col + row) % 3) * 0.1);
+            const colours = new Float32Array(geo.getAttribute('position').count * 3);
+            for (let i = 0; i < colours.length; i += 3) {
+              colours[i] = tint.r;
+              colours[i + 1] = tint.g;
+              colours[i + 2] = tint.b;
+            }
+            geo.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+            const xOffset = (col - (COLS - 1) / 2) * 0.37;
+            const zOffset = facing * (0.18 - row * 0.35);
+            // Bottom of the pack sits on the shelf top (0.4425), not through it.
+            geo.translate(xOffset, 0.445 + h / 2 + tier * 0.55, zOffset);
+            stockGeos.push(geo);
+            vertices += geo.getAttribute('position').count;
+            cumulative.push(vertices);
           }
         }
       }
-      instanced.instanceMatrix.needsUpdate = true;
-      if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
-      instanced.castShadow = true;
-      instanced.frustumCulled = false;
-      shelfBay.add(instanced);
-      this.displayBoxMeshes.set(conf.category, instanced);
+      const stockMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.42,
+        vertexColors: true,
+        map: atlas,
+      });
+      const mergedStock = stockGeos.length === 1 ? stockGeos[0] : mergeGeometries(stockGeos, false);
+      for (const geo of stockGeos) if (geo !== mergedStock) geo.dispose();
+      if (mergedStock) {
+        // count = all facings until updateVisuals() trims it to the stock level.
+        mergedStock.setDrawRange(0, vertices);
+        const stock = new THREE.Mesh(mergedStock, stockMat);
+        stock.name = `shelf-stock-${conf.category}`;
+        stock.castShadow = true;
+        stock.receiveShadow = true;
+        shelfBay.add(stock);
+        this.stockMeshes.set(conf.category, { mesh: stock, cumulative });
+      }
       this.group.add(shelfBay);
     }
 
@@ -305,18 +337,21 @@ export class PharmacyShelves3D {
   }
 
   public updateVisuals(): void {
-    for (const [cat, instanced] of this.displayBoxMeshes.entries()) {
+    for (const [cat, entry] of this.stockMeshes.entries()) {
       const stock = this.getStock(cat);
       // Any stock on the bay should read as stock. Stock is visualised on a square
       // root curve so a half-full shelf looks half full, and a working shelf never
       // looks bare.
       const ratio = Math.min(1, stock / Math.max(6, this.capacity));
-      const packed = instanced.instanceMatrix.count;
+      const packed = entry.cumulative.length;
       // A glass fridge with nothing behind the door reads as broken, not as sold out,
       // so the cold-chain bay never drops below a quarter of its facings.
       const floor = cat === 'cold_chain' ? Math.round(packed / 4) : 0;
       const count = stock <= 0 ? floor : Math.max(Math.round(packed / 2), Math.ceil(Math.sqrt(ratio) * packed), floor);
-      instanced.count = Math.min(packed, count);
+      const visible = Math.max(0, Math.min(packed, count));
+      // The facings were authored front row first, so trimming the draw range
+      // empties the back row before the shelf looks half-stocked.
+      entry.mesh.geometry.setDrawRange(0, visible === 0 ? 0 : entry.cumulative[visible - 1]);
     }
   }
 }

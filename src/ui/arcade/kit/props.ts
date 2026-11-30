@@ -57,14 +57,33 @@ export type DressingKind =
   | 'bagStack'
   | 'louvre'
   | 'serviceBox'
-  | 'tyre';
+  | 'tyre'
+  // Third pass: the shop as it is worked, not as it was dressed. Paper on the
+  // wall, stock out of its carton, the cable that actually feeds the till, and
+  // the wear that a room gets from being open eleven hours a day.
+  | 'priceList'
+  | 'chalkboard'
+  | 'notice'
+  | 'spillCarton'
+  | 'leanStack'
+  | 'polyBag'
+  | 'wallFan'
+  | 'socket'
+  | 'burglarBars'
+  | 'backDoor'
+  | 'wallStain'
+  | 'sunFade'
+  | 'floorScuff'
+  | 'tileChip';
 
 /**
  * What holds the prop up. Floor props are validated against the walkable rect and
  * the trigger zones; counter props sit on the dispensing slab; ceiling props are
- * above head height and own no floor.
+ * above head height and own no floor; decal props are paint on the floor — a scuff
+ * or a chipped tile no thicker than a fingernail, which may cross the walkable
+ * rect because there is nothing there to walk into.
  */
-export type PropSupport = 'floor' | 'counter' | 'ceiling';
+export type PropSupport = 'floor' | 'counter' | 'ceiling' | 'decal';
 
 export interface DressingPlacement {
   id: string;
@@ -95,14 +114,18 @@ export interface DressingPlacement {
 const DEG = Math.PI / 180;
 
 /**
- * 49 placements. World-space; the room is 8.4 x 9.2 m with the walkable floor
+ * 67 placements. World-space; the room is 8.4 x 9.2 m with the walkable floor
  * inset 0.6 m from the side walls and 0.7 m from front/back.
  *
  * Density is deliberately uneven. A shop is not furnished bay by bay: the wall
  * behind the till is busy, the dock is a heap, the west aisle is a corridor with
- * three things pushed into it, and the ceiling carries two fans. Spacing the same
+ * four things pushed into it, and the ceiling carries two fans. Spacing the same
  * prop every metre would read as a showroom, which is exactly what this list is
  * trying to undo.
+ *
+ * The third pass added eighteen, and every one of them is either paper, wear,
+ * unpacked stock or a utility. None of them needed a new material bucket: they
+ * reuse the six families, which is why the dressing draw count did not move.
  */
 export const DRESSING: DressingPlacement[] = [
   // --- Entrance -----------------------------------------------------------
@@ -188,6 +211,49 @@ export const DRESSING: DressingPlacement[] = [
   { id: 'sack-pile', kind: 'sackPile', x: -2.62, z: ROOM.maxZ + 0.62, rotY: 14 * DEG },
   { id: 'carton-stack', kind: 'cartonStack', x: -0.92, z: ROOM.maxZ + 0.62, rotY: -12 * DEG },
   { id: 'tyre-kerb', kind: 'tyre', x: -3.3, z: ROOM.maxZ + 0.35, rotY: 8 * DEG },
+
+  // --- Third pass: the working shop ----------------------------------------
+  //
+  // The review of the second pass was that the room was full but still clean:
+  // no wear, no local packaging, no paper, no stock out of its box. Everything
+  // below is one of those four things, and all of it lands in the buckets and
+  // the atlas that already exist — the dressing still costs the same 17 draws.
+
+  // Paper. The printed board above the till is the shop's brand; these are the
+  // pieces written in biro because the board is out of date.
+  { id: 'pricelist-west', kind: 'priceList', x: ROOM.minX + 0.04, z: -0.62, rotY: 90 * DEG, cell: 6 },
+  { id: 'pricelist-east', kind: 'priceList', x: ROOM.maxX - 0.04, z: 1.55, rotY: -90 * DEG, cell: 6 },
+  { id: 'notice-east', kind: 'notice', x: ROOM.maxX - 0.04, z: 3.15, rotY: -90 * DEG, cell: 8 },
+  // The specials board goes on the pavement where a passer-by reads it, which is
+  // also where it is in the way of nobody.
+  { id: 'chalkboard-door', kind: 'chalkboard', x: 0.95, z: ROOM.maxZ + 0.42, rotY: 6 * DEG, cell: 7 },
+
+  // Unpacked stock. A carton on its side with strips out of it, a stack shoved
+  // against the wall where it was dropped, and the bag that came back from the
+  // wholesaler.
+  { id: 'spill-carton', kind: 'spillCarton', x: -3.9, z: -0.8, rotY: -90 * DEG },
+  { id: 'lean-stack', kind: 'leanStack', x: 3.84, z: 1.72, rotY: 4 * DEG },
+  { id: 'bag-bin', kind: 'polyBag', x: -3.32, z: ROOM.minZ + 0.46, rotY: 22 * DEG },
+
+  // Utilities: the things that make the room a shop rather than a set. The fan
+  // on the wall is the one the customer feels; the conduit is how the till is fed.
+  { id: 'fan-wall', kind: 'wallFan', x: ROOM.minX + 0.07, z: -0.9, rotY: 90 * DEG },
+  { id: 'socket-east', kind: 'socket', x: ROOM.maxX - 0.03, z: 3.45, rotY: -90 * DEG },
+  // Bars over the front window band, and the service door with its padlock.
+  { id: 'bars-front', kind: 'burglarBars', x: -2.55, z: ROOM.maxZ + 0.06 },
+  { id: 'door-back', kind: 'backDoor', x: -2.65, z: ROOM.minZ + 0.03 },
+
+  // Wear. Not a decal texture: 6 mm of geometry takes the same light as the tile
+  // and cannot z-fight the contact shadows already lying on the floor.
+  { id: 'stain-back', kind: 'wallStain', x: -0.55, z: ROOM.minZ + 0.02 },
+  { id: 'stain-west', kind: 'wallStain', x: ROOM.minX + 0.02, z: 3.1, rotY: 90 * DEG, scale: 0.85 },
+  { id: 'scuff-counter', kind: 'floorScuff', x: 0.15, z: 2.26, rotY: 0.2, support: 'decal' },
+  { id: 'scuff-door', kind: 'floorScuff', x: 0.36, z: 3.66, rotY: -0.35, support: 'decal' },
+  { id: 'chip-a', kind: 'tileChip', x: -2.35, z: 2.5, rotY: 0.4, support: 'decal' },
+  { id: 'chip-b', kind: 'tileChip', x: 1.92, z: 3.5, rotY: 1.1, support: 'decal' },
+  // The east wall takes the afternoon sun through the frontage, so that is the
+  // face that has bleached.
+  { id: 'sunfade-east', kind: 'sunFade', x: ROOM.maxX - 0.012, z: 2.95, rotY: -90 * DEG },
 ];
 
 /**
@@ -608,6 +674,11 @@ function buildProp(p: DressingPlacement, buckets: Buckets): PropWriter {
         w.box('steel', C.steelDark, 0.04, 0.04, 0.09, dx, 0.76, 0.3);
       }
       w.box('steel', C.steel, 0.3, 0.035, 0.12, 0, 0.68, 0.2);
+      // Drip tray and a stack of paper cups: the two things that make a water
+      // dispenser read as used rather than as a white box with a bottle in it.
+      w.box('steel', C.steelDark, 0.22, 0.022, 0.13, 0, 0.655, 0.235, 0, 0, 0.002);
+      w.cyl('paper', C.paper, 0.032, 0.026, 0.085, 0.16, 0.075, 0.235, 8);
+      w.cyl('paper', C.paper, 0.029, 0.023, 0.075, 0.16, 0.155, 0.235, 8);
       break;
     }
 
@@ -661,12 +732,24 @@ function buildProp(p: DressingPlacement, buckets: Buckets): PropWriter {
       for (let i = 0; i < blades; i++) {
         const a = (i / blades) * Math.PI * 2;
         w.box('wood', C.woodMid, 0.88, 0.02, 0.2, Math.cos(a) * 0.47, y, Math.sin(a) * 0.47, a, 0.16, 0.006);
+        // Pale tip band. From the game camera the fan is seen from above against a
+        // dark floor, so a brown blade on brown reads as four spokes; the light
+        // tip is the only part of the blade that separates from what is under it.
+        w.box('steel', C.steel, 0.11, 0.024, 0.19, Math.cos(a) * 0.86, y, Math.sin(a) * 0.86, a, 0.16, 0.004);
       }
+      // A second cage ring and a brass hub cap: the two details that make a ceiling
+      // fan read as a machine rather than as a disc with sticks.
       const cage = new THREE.TorusGeometry(0.64, 0.012, 4, 28);
       const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.PI / 2, w.rotY, 0, 'YXZ'));
       m.setPosition(w.world(0, y, 0));
       cage.applyMatrix4(m);
       w.shape(cage, 'steel', C.steelDark);
+      const inner = new THREE.TorusGeometry(0.34, 0.009, 4, 22);
+      const m2 = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.PI / 2, w.rotY, 0, 'YXZ'));
+      m2.setPosition(w.world(0, y - 0.02, 0));
+      inner.applyMatrix4(m2);
+      w.shape(inner, 'steel', C.steelDark);
+      w.cyl('wood', C.brass, 0.07, 0.09, 0.05, 0, y - 0.06, 0, 12);
       break;
     }
 
@@ -858,6 +941,15 @@ function buildProp(p: DressingPlacement, buckets: Buckets): PropWriter {
       w.box('steel', C.steelDark, 0.04, 0.44, 0.04, -0.1, 2.02, 0.03, 0, 0, 0.006);
       w.box('steel', C.steelDark, 0.036, 0.22, 0.036, -0.1, 2.71, 0.03, 0, 0, 0.006);
       w.box('steel', C.steelDark, 0.1, 0.13, 0.03, -0.1, 1.72, 0.02, 0, 0, 0.006);
+      // The run out of the meter along the back wall, the way surface wiring
+      // actually leaves a consumer unit: a straight conduit with saddles every
+      // 80 cm, heading for the till end of the wall.
+      w.box('plaster', C.plaster, 3.4, 0.032, 0.032, 1.66, 2.55, 0.02, 0, 0, 0.002);
+      for (let i = 0; i < 4; i++) {
+        w.box('plaster', C.plaster, 0.05, 0.05, 0.045, 0.2 + i * 0.9, 2.55, 0.02, 0, 0, 0.002);
+      }
+      // Elbow down to the socket spur behind the counter.
+      w.box('plaster', C.plaster, 0.036, 0.95, 0.036, 3.34, 2.08, 0.02, 0, 0, 0.002);
       break;
     }
 
@@ -1045,6 +1137,309 @@ function buildProp(p: DressingPlacement, buckets: Buckets): PropWriter {
       break;
     }
 
+    case 'priceList': {
+      // Kraft card with a biro price list, taped at the top and curling at one
+      // corner. The face is atlas cell 6; everything here is the paper's edge,
+      // thickness and the two pieces of tape holding it up.
+      w.box('paper', C.brass, 0.5, 0.64, 0.016, 0, 1.5, 0.008, 0, 0, 0.004);
+      // The corner that has come away from the wall, so the sheet throws a shadow.
+      w.part('paper', C.brass, chamferBox(0.14, 0.13, 0.008, 0.003), 0.18, 1.21, 0.026, 0.3, 0, 0.5);
+      w.box('paper', C.paper, 0.11, 0.055, 0.004, -0.17, 1.8, 0.019, 0.14, 0, 0.001);
+      w.box('paper', C.paper, 0.11, 0.055, 0.004, 0.17, 1.79, 0.019, -0.11, 0, 0.001);
+      break;
+    }
+
+    case 'notice': {
+      // A4, taped at all four corners, one corner lifting. The tape is the prop:
+      // without it the sheet is a white rectangle stuck to a wall.
+      w.box('paper', C.paper, 0.3, 0.42, 0.008, 0, 1.42, 0.005, 0.015, 0, 0.002);
+      const tape: Array<[number, number, number]> = [
+        [-0.125, 0.185, 0.5],
+        [0.125, 0.185, -0.4],
+        [-0.12, -0.185, -0.3],
+        [0.122, -0.19, 0.6],
+      ];
+      for (const [dx, dy, rot] of tape) {
+        w.box('paper', C.brass, 0.085, 0.03, 0.004, dx, 1.42 + dy, 0.013, rot, 0, 0.001);
+      }
+      break;
+    }
+
+    case 'chalkboard': {
+      // A sandwich board, which is the one piece of shop paper that stands on the
+      // ground. Two panels hinged at the top and splayed 4 cm at the feet, a chalk
+      // ledge, and a stub of chalk left on it.
+      w.part('wood', C.woodMid, chamferBox(0.56, 0.72, 0.026, 0.006), 0, 0.42, 0.065, -0.1);
+      w.part('wood', C.woodMid, chamferBox(0.56, 0.72, 0.026, 0.006), 0, 0.42, -0.065, 0.1);
+      w.box('wood', C.woodDark, 0.6, 0.06, 0.1, 0, 0.775, 0, 0, 0, 0.008);
+      w.box('wood', C.woodDark, 0.6, 0.05, 0.06, 0, 0.055, 0.08, 0, 0, 0.006);
+      w.box('wood', C.woodDark, 0.045, 0.76, 0.04, -0.29, 0.42, 0.065, 0, 0, 0.005);
+      w.box('wood', C.woodDark, 0.045, 0.76, 0.04, 0.29, 0.42, 0.065, 0, 0, 0.005);
+      w.cyl('paper', C.paper, 0.011, 0.011, 0.07, 0.19, 0.095, 0.1, 6);
+      break;
+    }
+
+    case 'spillCarton': {
+      // A carton on its side, mouth open to the aisle, half its strips spilled on
+      // the floor. Five panels plus two flaps, because a closed box with a label
+      // is a delivery and an open one is a delivery being dealt with.
+      const bw = 0.46;
+      const bh = 0.32;
+      const bd = 0.38;
+      const t = 0.018;
+      // Mouth faces +x in local space; the placement yaws it down the aisle.
+      w.box('paper', C.brass, bw, t, bd, 0, t / 2, 0, 0, 0, 0.004);
+      w.box('paper', C.brass, bw, t, bd, 0, bh - t / 2, 0, 0, 0, 0.004);
+      w.box('paper', C.brass, bw, bh, t, 0, bh / 2, bd / 2 - t / 2, 0, 0, 0.004);
+      w.box('paper', C.brass, bw, bh, t, 0, bh / 2, -bd / 2 + t / 2, 0, 0, 0.004);
+      w.box('paper', C.brass, t, bh, bd, -bw / 2 + t / 2, bh / 2, 0, 0, 0, 0.004);
+      // The two flaps folded back past the mouth.
+      w.part('paper', C.paper, chamferBox(0.19, 0.012, bd - 0.03, 0.004), bw / 2 + 0.07, bh - 0.055, 0, 0, 0, 0.62);
+      w.part('paper', C.paper, chamferBox(0.17, 0.012, bd - 0.05, 0.004), bw / 2 + 0.06, 0.055, 0, 0, 0, -0.55);
+      // Strips: ten of them, three still in the mouth, the rest on the tile.
+      const strips: Array<[number, number, number, number, number]> = [
+        [0.18, 0.2, 0.6, 0.05, 0.02],
+        [0.19, 0.16, 1.15, -0.06, 0.06],
+        [0.1, 0.12, 0.2, 0.13, 0.1],
+        [0.34, 0.05, 0.35, -0.12, 0.0],
+        [0.4, 0.03, 1.3, 0.0, 0.05],
+        [0.44, 0.045, 0.1, 0.14, 0.0],
+        [0.3, 0.08, 2.0, 0.02, 0.12],
+        [0.47, 0.04, 0.75, -0.03, 0.02],
+        [0.25, 0.24, 0.9, 0.03, 0.04],
+        [0.38, 0.11, 1.6, 0.1, 0.08],
+      ];
+      for (const [sx, sy, yaw, sz, lean] of strips) {
+        w.box('paper', C.paper, 0.095, 0.005, 0.15, sx, sy, sz, yaw, lean, 0.002);
+      }
+      // Three packs that came out with the strips.
+      w.box('tile', C.bottleBlue, 0.09, 0.05, 0.06, 0.33, 0.03, -0.1, 0.7, 0, 0.006);
+      w.box('tile', C.bottleBlue, 0.09, 0.05, 0.06, 0.42, 0.03, 0.09, 1.9, 0, 0.006);
+      w.box('paper', C.paper, 0.08, 0.04, 0.05, 0.3, 0.025, 0.02, 0.2, 0, 0.004);
+      break;
+    }
+
+    case 'leanStack': {
+      // Four cartons dropped against the wall: two on the floor, one on top of
+      // them, and one shoved in at an angle because nobody stacks a delivery twice.
+      w.box('paper', C.brass, 0.4, 0.4, 0.38, 0, 0.2, -0.21, -0.04, 0, 0.008);
+      w.box('paper', C.brass, 0.4, 0.4, 0.38, 0.01, 0.2, 0.21, 0.06, 0, 0.008);
+      w.box('paper', C.brass, 0.4, 0.4, 0.38, 0, 0.6, 0.02, 0.02, 0, 0.008);
+      w.part('paper', C.brass, chamferBox(0.4, 0.4, 0.38, 0.008), 0.06, 0.86, 0.01, 0, 0, -0.34);
+      // Tape cross on the top carton and a torn flap on the side.
+      w.box('paper', C.paper, 0.42, 0.03, 0.07, 0, 0.6, 0.02, 0, 0, 0.001);
+      w.box('paper', C.paper, 0.07, 0.03, 0.4, 0, 0.6, 0.02, 0, 0, 0.001);
+      w.part('paper', C.paper, chamferBox(0.12, 0.01, 0.16, 0.003), -0.24, 0.22, 0.1, 0.1, 0, 0.5);
+      break;
+    }
+
+    case 'polyBag': {
+      // A blue polythene carrier, still knotted, next to the bin. Two squashed
+      // spheres and a knot: the gloss of the tile family is what makes it read as
+      // polythene rather than as a stone.
+      const body1 = new THREE.SphereGeometry(0.16, 8, 6);
+      body1.scale(1.1, 0.78, 1.0);
+      w.part('tile', C.bottleBlue, body1, 0, 0.13, 0, 0, 0, 0.12);
+      const body2 = new THREE.SphereGeometry(0.14, 8, 6);
+      body2.scale(0.95, 0.7, 0.9);
+      w.part('tile', C.bottleBlue, body2, 0.03, 0.235, 0.01, 0, 0, -0.18);
+      w.cyl('wood', C.woodDark, 0.028, 0.02, 0.07, 0.04, 0.31, 0.01, 6);
+      // The printed panel on the side of the bag.
+      w.box('paper', C.paper, 0.09, 0.05, 0.004, -0.02, 0.14, 0.155, 0.2, 0, 0.001);
+      break;
+    }
+
+    case 'wallFan': {
+      // Wall fan on a bracket: the one that moves the air at head height. It faces
+      // into the room (local +z), so the cage is a torus in the local XY plane.
+      w.box('steel', C.steelDark, 0.1, 0.16, 0.03, 0, 2.38, 0.015, 0, 0, 0.003);
+      w.box('steel', C.steelDark, 0.05, 0.05, 0.16, 0, 2.34, 0.1, 0, -0.25, 0.003);
+      w.cylZ('steel', C.steelDark, 0.085, 0.13, 0, 2.32, 0.21, 10);
+      // Three wooden blades, each turned a third of a circle around the axle.
+      for (let i = 0; i < 3; i++) {
+        const blade = chamferBox(0.075, 0.24, 0.012, 0.004);
+        blade.translate(0, 0.155, 0);
+        w.part('wood', C.brass, blade, 0, 2.32, 0.215, 0, 0, (i * Math.PI * 2) / 3 + 0.35);
+      }
+      // Guard: two rings and four spokes, clear of the blades.
+      const ring = new THREE.TorusGeometry(0.3, 0.007, 4, 20);
+      w.part('steel', C.steelDark, ring, 0, 2.32, 0.27);
+      const ring2 = new THREE.TorusGeometry(0.15, 0.006, 4, 16);
+      w.part('steel', C.steelDark, ring2, 0, 2.32, 0.275);
+      for (let i = 0; i < 4; i++) {
+        const spoke = chamferBox(0.012, 0.3, 0.008, 0.002);
+        spoke.translate(0, 0.15, 0);
+        w.part('steel', C.steelDark, spoke, 0, 2.32, 0.272, 0, 0, (i * Math.PI) / 4 + 0.4);
+      }
+      break;
+    }
+
+    case 'socket': {
+      // Double socket, its spur, and the surface conduit that feeds it. Lagos
+      // wiring is on the wall, not in it, and the drop from the ceiling is what
+      // makes a shop read as wired rather than rendered.
+      w.box('steel', C.steelDark, 0.115, 0.15, 0.012, 0, 0.34, 0.02, 0, 0, 0.002);
+      w.box('steel', C.steel, 0.1, 0.135, 0.014, 0, 0.34, 0.026, 0, 0, 0.003);
+      for (const dy of [-0.03, 0.03]) {
+        w.box('steel', C.steelDark, 0.036, 0.045, 0.004, 0, 0.34 + dy, 0.034, 0, 0, 0.001);
+      }
+      // Conduit up the wall, two saddles, and the switch box at hand height.
+      w.box('steel', C.steel, 0.028, 2.24, 0.028, 0, 1.52, 0.014, 0, 0, 0.002);
+      w.box('steel', C.steel, 0.05, 0.04, 0.045, 0, 0.7, 0.02, 0, 0, 0.002);
+      w.box('steel', C.steel, 0.05, 0.04, 0.045, 0, 2.1, 0.02, 0, 0, 0.002);
+      w.box('steel', C.steel, 0.085, 0.085, 0.016, 0, 1.32, 0.026, 0, 0, 0.003);
+      w.box('steel', C.steelDark, 0.03, 0.045, 0.008, 0, 1.32, 0.036, 0, 0, 0.001);
+      // The junction box where the spur leaves the ring main.
+      w.box('steel', C.steel, 0.075, 0.075, 0.03, 0, 2.62, 0.018, 0, 0, 0.003);
+      break;
+    }
+
+    case 'burglarBars': {
+      // Burglar bars over the shopfront window band: a welded frame, seven bars,
+      // two cross rails and four plates bolted into the wall head. The street
+      // frontage above the low wall is open in the dollhouse cut, so the bars are
+      // what says the opening is glazed and guarded rather than simply missing.
+      const W = 2.6;
+      const H = 1.6;
+      const y0 = 0.36;
+      w.box('steel', C.steelDark, W, 0.05, 0.05, 0, y0 + 0.025, 0, 0, 0, 0.004);
+      w.box('steel', C.steelDark, W, 0.05, 0.05, 0, y0 + H - 0.025, 0, 0, 0, 0.004);
+      w.box('steel', C.steelDark, 0.05, H, 0.05, -W / 2 + 0.025, y0 + H / 2, 0, 0, 0, 0.004);
+      w.box('steel', C.steelDark, 0.05, H, 0.05, W / 2 - 0.025, y0 + H / 2, 0, 0, 0, 0.004);
+      for (let i = 0; i < 7; i++) {
+        const bx = -W / 2 + 0.13 + (i * (W - 0.26)) / 6;
+        w.box('steel', C.steelDark, 0.028, H - 0.1, 0.028, bx, y0 + H / 2, 0, 0, 0, 0.003);
+      }
+      w.box('steel', C.steel, 0.026, 0.026, 0.022, 0, y0 + H * 0.42, 0.01, 0, 0, 0.002);
+      w.box('steel', C.steel, 0.026, 0.026, 0.022, 0, y0 + H * 0.72, 0.01, 0, 0, 0.002);
+      // Bolted plates at the four corners, and rust bleeding from the lower two.
+      for (const sx of [-1, 1]) {
+        for (const sy of [0, 1]) {
+          w.box('steel', C.steelDark, 0.12, 0.09, 0.012, sx * (W / 2 - 0.06), y0 + sy * (H - 0.04), 0.03, 0, 0, 0.002);
+        }
+        w.box('wood', C.woodDark, 0.02, 0.22, 0.006, sx * (W / 2 - 0.06), y0 - 0.06, 0.036, 0, 0, 0.001);
+      }
+      break;
+    }
+
+    case 'backDoor': {
+      // Service door in the back wall: steel leaf, kick plate, three hinges, and
+      // the hasp and padlock that say the stock goes out this way at night.
+      const DW = 0.92;
+      const DH = 2.04;
+      w.box('steel', C.steel, DW + 0.16, 0.09, 0.08, 0, DH + 0.045, 0.04, 0, 0, 0.004);
+      for (const sx of [-1, 1]) {
+        w.box('steel', C.steel, 0.08, DH, 0.08, sx * (DW / 2 + 0.04), DH / 2, 0.04, 0, 0, 0.004);
+      }
+      w.box('steel', C.steelDark, DW, DH, 0.05, 0, DH / 2, 0.02, 0, 0, 0.006);
+      // Raised panel and kick plate: the two things that stop a door reading as a slab.
+      w.box('steel', C.steel, DW - 0.16, 0.7, 0.014, 0, 1.45, 0.05, 0, 0, 0.004);
+      w.box('steel', C.steel, DW - 0.06, 0.24, 0.014, 0, 0.16, 0.05, 0, 0, 0.004);
+      for (const hy of [0.35, 1.02, 1.69]) {
+        w.box('steel', C.steel, 0.05, 0.11, 0.03, -DW / 2, hy, 0.06, 0, 0, 0.003);
+      }
+      // Hasp, staple and padlock. The hasp has to cross the leaf/jamb seam or the
+      // lock reads as stuck to a flat panel: bar over the seam, staple into the
+      // jamb, padlock hanging through the staple.
+      w.box('steel', C.steel, 0.22, 0.05, 0.012, DW / 2 - 0.02, 0.98, 0.052, 0, 0, 0.002);
+      w.box('steel', C.steelDark, 0.05, 0.11, 0.04, DW / 2 + 0.04, 0.98, 0.052, 0, 0, 0.002);
+      w.box('steel', C.steelDark, 0.06, 0.03, 0.05, DW / 2 + 0.04, 0.93, 0.062, 0, 0, 0.002);
+      w.box('wood', C.brass, 0.075, 0.11, 0.045, DW / 2 + 0.04, 0.875, 0.088, 0, 0, 0.006);
+      const shackle = new THREE.TorusGeometry(0.03, 0.008, 4, 10);
+      w.part('steel', C.steel, shackle, DW / 2 + 0.04, 0.945, 0.088);
+      // Lever handle on the leaf, and the rose it sits on.
+      w.cylZ('steel', C.steel, 0.035, 0.02, -DW / 2 + 0.18, 1.02, 0.052, 8);
+      w.box('steel', C.steel, 0.14, 0.035, 0.03, -DW / 2 + 0.25, 1.02, 0.062, 0, 0, 0.004);
+      // Threshold and a worn patch of floor inside it.
+      w.box('steel', C.steelDark, DW + 0.2, 0.03, 0.16, 0, 0.015, 0.1, 0, 0, 0.003);
+      break;
+    }
+
+    case 'wallStain': {
+      // Grime at the base of a wall: five laps of different heights, each a couple
+      // of millimetres proud of the one before, plus the contact line that is
+      // always the darkest. Not a texture — this catches the key light and sits
+      // behind every prop already standing there.
+      const L = 3.1 * (p.scale ?? 1);
+      const laps: Array<[number, number, number, number, number]> = [
+        // [from, to, height, tone (0 dark, 1 mid), depth]
+        [-0.5, -0.02, 0.36, 0, 0.006],
+        [-0.1, 0.14, 0.26, 1, 0.011],
+        [0.06, 0.46, 0.46, 0, 0.008],
+        [0.4, 0.5, 0.18, 1, 0.014],
+        [-0.52, 0.5, 0.07, 0, 0.016],
+      ];
+      for (const [f0, f1, h, tone, depth] of laps) {
+        w.box('wood', tone ? C.woodMid : C.woodDark, (f1 - f0) * L, h, 0.01, ((f0 + f1) / 2) * L, h / 2, depth, 0, 0, 0.002);
+      }
+      // Two water streaks climbing out of the stain, where the wall has been wet.
+      w.box('wood', C.woodDark, 0.05, 0.62, 0.008, -0.34 * L, 0.3, 0.01, 0, 0, 0.001);
+      w.box('wood', C.woodDark, 0.03, 0.44, 0.008, 0.28 * L, 0.22, 0.012, 0, 0, 0.001);
+      break;
+    }
+
+    case 'sunFade': {
+      // One wall face bleached by the afternoon sun: three pale laps with the
+      // wall's own cream showing between them, so the fade breaks into bands
+      // instead of reading as one washed rectangle. The paper family's warm white
+      // is a shade lighter and less yellow than plaster, which is what sun does
+      // to paint — and it is a bucket the dressing already owns.
+      const laps: Array<[number, number, number]> = [
+        [-1.05, 2.68, 0.62],
+        [-0.3, 2.55, 0.58],
+        [0.45, 2.7, 0.64],
+        [1.1, 2.58, 0.5],
+      ];
+      for (const [lz, top, lw] of laps) {
+        w.box('paper', C.paper, lw, top - 0.45, 0.01, lz, (top + 0.45) / 2, 0.005, 0, 0, 0.002);
+      }
+      break;
+    }
+
+    case 'floorScuff': {
+      // Heel scuffs where the queue stands and where the door swings. Ten thin
+      // dark laps, each turned its own way; together they read as traffic, not as
+      // a shadow, and at 6 mm they never z-fight the contact shadows.
+      const scuffs: Array<[number, number, number, number, number]> = [
+        // [lx, lz, width, depth, yaw]
+        [-0.38, 0.03, 0.26, 0.075, 0.2],
+        [-0.15, 0.07, 0.18, 0.05, -0.5],
+        [0.07, -0.04, 0.3, 0.06, 0.1],
+        [0.31, 0.04, 0.14, 0.09, 0.7],
+        [0.44, -0.07, 0.2, 0.05, -0.25],
+        [-0.27, -0.09, 0.12, 0.12, 1.1],
+        [0.19, 0.11, 0.09, 0.07, 0.35],
+        [-0.05, 0.12, 0.22, 0.04, -0.1],
+        [0.36, 0.13, 0.11, 0.06, 0.9],
+        [-0.46, 0.1, 0.1, 0.05, 0.45],
+      ];
+      // A floor is dirtiest where it is stood on. Three broad dull laps under the
+      // queue do the work the hard lines cannot at twenty metres: they are what
+      // stops the tile reading as swept.
+      const traffic: Array<[number, number, number, number, number]> = [
+        [-0.3, 0.05, 0.64, 0.44, 0.12],
+        [0.3, -0.02, 0.46, 0.34, -0.3],
+        [0.02, 0.17, 0.52, 0.26, 0.55],
+      ];
+      for (const [px, pz, sw, sd, yaw] of traffic) {
+        w.box('wood', C.woodDark, sw, 0.004, sd, px, 0.005, pz, yaw, 0, 0.001);
+      }
+      scuffs.forEach(([lx, lz, sw, sd, yaw], i) => {
+        w.box(i % 3 === 0 ? 'wood' : 'steel', i % 3 === 0 ? C.woodMid : C.steelDark, sw, 0.005, sd, lx, 0.007 + (i % 2) * 0.001, lz, yaw, 0, 0.001);
+      });
+      break;
+    }
+
+    case 'tileChip': {
+      // A tile that has lost its glaze: bare bed showing, a crack running out of
+      // it, and one loose piece lying proud of the floor.
+      w.box('steel', C.steel, 0.2, 0.006, 0.19, 0, 0.006, 0, 0.12, 0, 0.002);
+      w.box('steel', C.steelDark, 0.3, 0.004, 0.016, 0.06, 0.008, 0.03, 0.55, 0, 0.001);
+      w.box('plaster', C.terracotta, 0.1, 0.01, 0.085, -0.12, 0.009, -0.1, 0.7, 0, 0.002);
+      w.box('steel', C.steel, 0.075, 0.005, 0.06, 0.13, 0.007, -0.08, 1.2, 0, 0.001);
+      break;
+    }
+
     default:
       break;
   }
@@ -1053,13 +1448,22 @@ function buildProp(p: DressingPlacement, buckets: Buckets): PropWriter {
 }
 
 /**
- * One poster / calendar face, UV-mapped to its cell in the shared atlas.
+ * One printed sheet — poster, calendar, price board, biro list, notice or
+ * chalkboard — UV-mapped to its cell in the shared atlas.
  *
  * PlaneGeometry faces +Z. Rotating by the placement's yaw turns the normal into
- * the room for both side walls (±90°), and the 5 cm offset keeps the paper proud
- * of the brass frame instead of z-fighting it.
+ * the room for both side walls (±90°), and the offset keeps the paper proud of
+ * the frame or wall behind it instead of z-fighting it. `tiltX` exists for the
+ * sandwich board, whose face leans back with its panel.
  */
-function wallPaperFace(p: DressingPlacement, width: number, height: number, y: number): THREE.BufferGeometry {
+function printedFace(
+  p: DressingPlacement,
+  width: number,
+  height: number,
+  y: number,
+  zOffset = 0.05,
+  tiltX = 0
+): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(width, height);
   const { u0, v0, u1, v1 } = posterCellUV(p.cell ?? 0);
   const uv = geo.getAttribute('uv');
@@ -1067,14 +1471,34 @@ function wallPaperFace(p: DressingPlacement, width: number, height: number, y: n
     uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
   }
   uv.needsUpdate = true;
+  if (tiltX) geo.rotateX(tiltX);
 
   const rotY = p.rotY ?? 0;
-  const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0, rotY, 0));
-  m.setPosition(p.x + Math.sin(rotY) * 0.05, (p.lift ?? 0) + y, p.z + Math.cos(rotY) * 0.05);
+  const m = new THREE.Matrix4().makeRotationY(rotY);
+  m.setPosition(p.x + Math.sin(rotY) * zOffset, (p.lift ?? 0) + y, p.z + Math.cos(rotY) * zOffset);
   geo.applyMatrix4(m);
   geo.computeBoundingBox();
   return geo;
 }
+
+/**
+ * The atlas face each kind carries, in metres.
+ *
+ * Kept in one table because these numbers have to agree with the geometry in
+ * buildProp: a face 5 mm behind its card disappears, and one 5 mm in front of it
+ * floats. Adding a sheet to the shop is one row here plus one cell in the atlas.
+ */
+const PRINTED_FACE: Partial<Record<DressingKind, { w: number; h: number; y: number; z: number; tiltX?: number }>> = {
+  poster: { w: 0.66, h: 0.86, y: 1.78, z: 0.05 },
+  calendar: { w: 0.46, h: 0.6, y: 1.86, z: 0.05 },
+  priceBoard: { w: 0.84, h: 1.06, y: 1.87, z: 0.05 },
+  priceList: { w: 0.46, h: 0.58, y: 1.5, z: 0.021 },
+  notice: { w: 0.28, h: 0.39, y: 1.42, z: 0.011 },
+  // The chalk panel is tilted, so its face has to ride proud of the wood by more
+  // than the panel's half-depth or the printed surface lands coplanar with it and
+  // the board reads blank.
+  chalkboard: { w: 0.5, h: 0.63, y: 0.42, z: 0.092, tiltX: -0.1 },
+};
 
 /**
  * A named, geometry-free marker per prop.
@@ -1128,19 +1552,13 @@ export function buildDressing(placements: DressingPlacement[] = DRESSING): THREE
     for (const part of writer.hands) clockParts.push(part);
 
     if (canPaint) {
-      if (p.kind === 'poster' || p.kind === 'calendar') {
-        const face =
-          p.kind === 'calendar'
-            ? wallPaperFace(p, 0.46, 0.6, 1.86)
-            : wallPaperFace(p, 0.66, 0.86, 1.78);
-        faces.push(face);
-        writer.include(face);
-      } else if (p.kind === 'priceBoard') {
-        // Same atlas, same merged mesh as the posters: a sixth piece of printed
-        // paper costs nothing beyond its two triangles.
-        const face = wallPaperFace(p, 0.84, 1.06, 1.87);
-        faces.push(face);
-        writer.include(face);
+      const face = PRINTED_FACE[p.kind];
+      if (face) {
+        // Every sheet in the shop is one more pair of triangles in the same
+        // merged atlas mesh, so the ninth poster still costs no draw call.
+        const geo = printedFace(p, face.w, face.h, face.y, face.z, face.tiltX);
+        faces.push(geo);
+        writer.include(geo);
       }
     }
 
