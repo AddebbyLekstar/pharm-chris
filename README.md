@@ -46,7 +46,7 @@ src/sim/                     pure, deterministic, no DOM — all the money lives
   seasonBot.ts               deterministic 90-day bot used to prove every ending resolves
   prng.ts                    Mulberry32
 
-src/ui/arcade/               the 3D view + HUD (default mode)
+src/ui/arcade/               the 3D view + HUD — the whole game
   ArcadeGameDirector.ts      tick loop; the view reacts to StoreRun events
   ArcadeStoreHud.ts          cash/day/debt chips, objective banner, investment drawer, modals
   ArcadeStaff.ts             visible staff NPCs
@@ -54,9 +54,14 @@ src/ui/arcade/               the 3D view + HUD (default mode)
   mergeMeshes.ts             rig merging to keep draw calls down
   ArcadeScene / PharmacyShelves3D / MedicineStack / CashDropManager / FloorUpgradePad / …
 
-src/ui/three/                first-person mode (secondary, ?mode=3d)
 src/content/products.json    11 fictional products with real Lagos price bands
 ```
+
+There is **one game**: the arcade run. The first-person haggling build and its
+`?mode=3d` router were deleted on 29 Nov 2026 — its stylesheets were still being
+downloaded by every phone until 30 Nov, when they were replaced by `src/ui/base.css`
+(42 kB of dead rules out, 0.5 kB in). Old bookmarks carrying `?mode=` are stripped on
+boot so they land on the run instead of a dead route.
 
 The 3D layer is a **view**: `StoreRun` decides who walks in, what they buy, what it
 costs and what it pays. The renderer never owns a number.
@@ -67,7 +72,7 @@ costs and what it pays. The renderer never owns a number.
 npm install
 npm run dev        # http://localhost:3030
 npm run build      # tsc + vite build
-npm test           # 281 tests: sim, save, telemetry, arcade integration, characters, camera framing, season proof
+npm test           # 354 tests: sim, save, telemetry, arcade integration, characters, camera framing, season proof
 ```
 
 Useful scripts (all run against the real economy):
@@ -94,7 +99,6 @@ tall, or a trigger zone is off screen while the player stands in it.
 | Act | walk onto a zone | walk onto a zone |
 | Invest | `I` / `B` or the INVEST button | INVEST button |
 | Debug overlay | `F2` or `?debug=1` | — |
-| First-person mode | button, bottom-left | button, bottom-left |
 
 Zones do the work: stand on the dock to buy, on a shelf bay to stock, at the counter
 to serve. Upgrade pads charge while you stand on them.

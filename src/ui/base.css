@@ -1,0 +1,60 @@
+/*
+ * The only global stylesheet the game ships.
+ *
+ * It replaces src/ui/style.css and src/ui/delivery.css, which belonged to the
+ * first-person build and its delivery minigame. Both were still linked from
+ * index.html after that mode was deleted, so every phone was downloading 42 kB
+ * of `.fps-crosshair`, `.delivery-screen` and other rules that no element in the
+ * arcade UI ever matched.
+ *
+ * Everything below is either a browser normalisation the HUD relies on, or the
+ * page frame that holds the canvas. The arcade HUD carries its own <style> block
+ * with the --pharm-* tokens, so no colour, type or component style belongs here.
+ * If you are tempted to add a class rule to this file, it belongs in
+ * ArcadeStoreHud.ts next to the component that uses it.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  /* Matches the scene's floor-in-shadow tone, so the first frame does not flash
+     white between HTML paint and the WebGL clear. */
+  background: #0a0a0c;
+  color: #f4ebd9;
+  font-family: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* A phone game: no text selection handles, no long-press callouts, no
+     double-tap zoom. Pinch is already disabled in the viewport meta. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+#app canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* Nothing to declare here: the three families the HUD names (Silkscreen,
+   Press Start 2P, Space Grotesk) come from the one Google Fonts <link> in
+   index.html, preconnected there so the story card's first frame is not set
+   in a fallback. */
