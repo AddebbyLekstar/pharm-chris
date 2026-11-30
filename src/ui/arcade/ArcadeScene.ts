@@ -25,11 +25,16 @@ interface DayStop {
 
 /** Five points of light across a trading day. Values tuned against the v4 palette. */
 const DAY_STOPS: readonly DayStop[] = [
-  { t: 0.0, sun: 0xffb877, sunI: 1.05, ambI: 0.26, hemiI: 0.34, bg: 0x0e1412, lamp: 2.0, hemi: 0x8fa6c8 },
-  { t: 0.22, sun: 0xffd9a4, sunI: 2.05, ambI: 0.34, hemiI: 0.50, bg: 0x131b17, lamp: 1.2, hemi: 0xb9d3e8 },
-  { t: 0.55, sun: 0xfff3de, sunI: 2.55, ambI: 0.40, hemiI: 0.60, bg: 0x151e19, lamp: 0.9, hemi: 0xcfe3f2 },
-  { t: 0.80, sun: 0xffa15a, sunI: 1.15, ambI: 0.26, hemiI: 0.34, bg: 0x121814, lamp: 2.2, hemi: 0xe8c9a8 },
-  { t: 1.0, sun: 0xff8542, sunI: 0.62, ambI: 0.20, hemiI: 0.26, bg: 0x0c1110, lamp: 2.9, hemi: 0xc8a88f },
+  // Daylight is the sun, and the fill is deliberately thin: at 0.40 ambient and
+  // 0.60 hemisphere the midday room had no pools — every surface was lit equally
+  // and the pendant was decoration. Cutting the fill by a third and bringing the
+  // practicals up at the same hour is what gives the counter and the cold chain
+  // their own light while the frame stays a sunny afternoon, not an evening.
+  { t: 0.0, sun: 0xffb877, sunI: 1.05, ambI: 0.18, hemiI: 0.26, bg: 0x0e1412, lamp: 2.6, hemi: 0x8fa6c8 },
+  { t: 0.22, sun: 0xffd9a4, sunI: 2.0, ambI: 0.2, hemiI: 0.3, bg: 0x131b17, lamp: 2.0, hemi: 0xb9d3e8 },
+  { t: 0.55, sun: 0xfff3de, sunI: 2.4, ambI: 0.17, hemiI: 0.29, bg: 0x151e19, lamp: 1.85, hemi: 0xcfe3f2 },
+  { t: 0.8, sun: 0xffa15a, sunI: 1.1, ambI: 0.17, hemiI: 0.26, bg: 0x121814, lamp: 2.6, hemi: 0xe8c9a8 },
+  { t: 1.0, sun: 0xff8542, sunI: 0.6, ambI: 0.14, hemiI: 0.2, bg: 0x0c1110, lamp: 3.4, hemi: 0xc8a88f },
 ];
 
 export class ArcadeScene {
@@ -477,7 +482,10 @@ export class ArcadeScene {
     this.group.add(hemi);
 
     if (setup.counterSpot) {
-      const counterSpot = new THREE.PointLight(setup.counterSpot.color, setup.counterSpot.intensity, setup.counterSpot.distance, 1.1);
+      // Decay 1.9, not 1.1: the pendant has to make a pool on the counter and let
+      // the aisle fall away. At 1.1 the light reached the far wall and the room
+      // read as flat daylight with a lamp in it.
+      const counterSpot = new THREE.PointLight(setup.counterSpot.color, setup.counterSpot.intensity, setup.counterSpot.distance, 1.9);
       // Pendant over the counter: the lamp hangs from the implied ceiling, not from
       // the old 3.8 m height that only worked in a 4.5 m room.
       counterSpot.position.set(COUNTER.x, 2.55, COUNTER.z);
@@ -495,7 +503,7 @@ export class ArcadeScene {
         setup.fridgeGlow.color,
         setup.fridgeGlow.intensity,
         setup.fridgeGlow.distance,
-        1.5
+        2.0
       );
       fridgeGlow.name = 'pharm-fridge-light';
       fridgeGlow.position.set(cold ? cold.x : 3.2, 1.8, cold ? cold.z : 0.6);

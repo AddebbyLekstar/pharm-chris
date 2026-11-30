@@ -13,6 +13,9 @@ import {
 import { ROOM, WALKABLE } from '../../src/ui/arcade/layout';
 import { TEXTURE_MANIFEST, textureMemoryMB } from '../../src/ui/arcade/textures';
 
+/** Kinds that carry a printed face from the shared poster atlas. */
+const PRINTED_KINDS: string[] = ['poster', 'calendar', 'priceBoard', 'priceList', 'notice', 'chalkboard'];
+
 interface Aabb {
   min: { x: number; y: number; z: number };
   max: { x: number; y: number; z: number };
@@ -37,9 +40,11 @@ function insideRoomXZ(box: Aabb, pad = 0.001): boolean {
 }
 
 describe('shop dressing', () => {
-  it('has 49 authored placements with unique ids', () => {
-    expect(DRESSING).toHaveLength(49);
-    expect(new Set(DRESSING.map((p) => p.id)).size).toBe(49);
+  it('has 67 authored placements with unique ids', () => {
+    // 49 after the second pass, 67 after the third: the eighteen added are paper,
+    // wear, unpacked stock and utilities, and none of them needed a new bucket.
+    expect(DRESSING).toHaveLength(67);
+    expect(new Set(DRESSING.map((p) => p.id)).size).toBe(67);
   });
 
   it('keeps every floor prop clear of the walkable floor', () => {
@@ -155,17 +160,18 @@ describe('shop dressing', () => {
     expect(cartons[1].lift).toBeGreaterThan(0.4);
   });
 
-  it('merges into 17 draw calls at a small triangle count', () => {
+  it('merges into the same 17 draw calls with the third pass', () => {
     const group = buildDressing();
-    // 49 props; an unmerged kit would be 49+ meshes and 49+ draws. 17 is the
+    // 67 props; an unmerged kit would be 67+ meshes and 67+ draws. 17 is still the
     // material-bucket ceiling (six families, sixteen colour pairs, one atlas) and
-    // the second dressing pass had to fit under it rather than raise it: every new
-    // prop was authored to reuse an existing family/colour pair.
+    // the third pass had to fit under it rather than raise it: all eighteen props
+    // were authored on family/colour pairs the dressing already owned.
     expect(dressingDrawCalls(group)).toBeLessThanOrEqual(17);
-    // Budget raised from 14k when the prop count went 31 -> 49: 16k keeps the
-    // per-prop average where it was (~325 triangles) and still fails loudly if a
-    // future prop ships a high-segment cylinder by accident.
-    expect(dressingTriangles(group)).toBeLessThan(16000);
+    // Budget raised from 16k when the prop count went 49 -> 67: 24k keeps the
+    // per-prop average where it was (~330 triangles) and still fails loudly if a
+    // future prop ships a high-segment cylinder or an unsmoothed sphere by
+    // accident. Draw calls are the phone's budget; this is a tripwire.
+    expect(dressingTriangles(group)).toBeLessThan(24000);
   });
 
   it('turns the wall clock hands without adding a mesh', () => {
@@ -221,13 +227,28 @@ describe('shop dressing', () => {
 
   it('keeps the boot texture set under 20 MB', () => {
     expect(textureMemoryMB()).toBeLessThanOrEqual(20);
-    // The poster atlas is the reason five pieces of wall paper fit: assert it is
-    // declared once, at cell-bearing size, and that no per-poster sheet exists.
+    // The poster atlas is the reason the shop's paper fits: assert it is declared
+    // once, wide enough for the paper column, and that no per-poster sheet exists.
+    // Third pass: 2 columns -> 3 (576x768) so the biro price list, the chalkboard
+    // and the taped notice share the atlas instead of adding a texture file.
     const atlas = TEXTURE_MANIFEST.filter((t) => t.name === 'poster-atlas');
     expect(atlas).toHaveLength(1);
-    expect(atlas[0].width).toBe(384);
+    expect(atlas[0].width).toBe(576);
     expect(atlas[0].height).toBe(768);
     expect(TEXTURE_MANIFEST.some((t) => t.name.startsWith('poster-') && t.name !== 'poster-atlas')).toBe(false);
+  });
+
+  it('puts the working paper in the shared atlas, not on new sheets', () => {
+    // Every printed prop must carry a cell in the one atlas: a face with no cell
+    // samples cell 0 and quietly prints a second malaria poster.
+    const printed = DRESSING.filter((p) => PRINTED_KINDS.includes(p.kind));
+    expect(printed.length).toBeGreaterThanOrEqual(9);
+    for (const p of printed) {
+      expect(p.cell, `${p.id} has no atlas cell`).toBeTypeOf('number');
+    }
+    // Nine pieces of paper, eight distinct cells: the two biro lists are the same
+    // sheet photographed twice, which is what a price list is.
+    expect(new Set(printed.map((p) => p.cell)).size).toBeGreaterThanOrEqual(8);
   });
 
   it('emits no NaN vertices', () => {

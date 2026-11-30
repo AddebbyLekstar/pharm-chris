@@ -73,8 +73,8 @@ export const LIGHTS: Record<ArtVersion, LightSetup> = {
     // the key. That is a palette question for P5, not a grade, so the diff stays small.
     sun: { color: 0xffe9c9, intensity: 2.6 },
     hemisphere: { sky: 0xa8d4ff, ground: 0x8a6440, intensity: 0.24 },
-    counterSpot: { color: 0xffd9a0, intensity: 2.4, distance: 9 },
-    fridgeGlow: { color: 0x2e8b8b, intensity: 1.0, distance: 6 },
+    counterSpot: { color: 0xffc78a, intensity: 2.9, distance: 7 },
+    fridgeGlow: { color: 0x2e8b8b, intensity: 1.05, distance: 5 },
   },
 };
 
