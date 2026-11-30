@@ -97,4 +97,17 @@ describe('90-day season proof', () => {
     expect(a.customersServed).toBe(b.customersServed);
     expect(a.dayEndNets.length).toBe(b.dayEndNets.length);
   });
+
+  it('trades the hours its policy pays for', () => {
+    // The greedy shop opens standard until a cashier can serve the late crowd,
+    // then trades late; the idle shop opens early because it serves nobody.
+    const greedy = traceFor('STAYED_SOLVENT');
+    expect(greedy.hoursUsed.late).toBeGreaterThan(0);
+    expect(greedy.hoursUsed.early).toBe(0);
+    expect(greedy.hoursUsed.late + greedy.hoursUsed.standard).toBe(greedy.daysPlayed);
+
+    const idle = traceFor('SEALED_DEBT');
+    expect(idle.hoursUsed.early).toBeGreaterThan(0);
+    expect(idle.hoursUsed.late).toBe(0);
+  });
 });

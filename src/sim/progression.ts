@@ -420,6 +420,12 @@ export interface DayReport {
   debtAfter: number;
   trust: number;
   bankrupt: boolean;
+  /** The hours the day actually traded, so the ledger remembers the decision. */
+  hours: TradingHours;
+  /** Overtime (or the early-shift saving) inside `wages`. Negative = saved. */
+  wagePremium: number;
+  /** Fatigue points carried into the next morning. */
+  fatigueAfter: number;
 }
 
 export interface QueuedCustomer {
@@ -502,9 +508,129 @@ export interface RunSnapshot {
    * margin upward and patience downward; undercut buys goodwill it cannot bank.
    */
   priceStance: PriceStance;
+  /** Today's trading hours: one tap on the HUD, sticky until changed. */
+  tradingHours: TradingHours;
+  /** Fatigue carried into today (0..2): shorter fuses if the shop is unstaffed. */
+  fatigue: number;
 }
 
 export type PriceStance = 'under' | 'fair' | 'premium';
+
+/**
+ * How the shop trades today. One choice, made on the day HUD, that changes the
+ * *shape* of the shift rather than the price of a basket:
+ *
+ *  - early    opens at 7 and closes when the quota is met. Walk-ins trickle in,
+ *             so the day runs long and the crowd is the morning one (students
+ *             and small baskets). Wages are cheaper because nobody works late.
+ *  - standard is the existing 9-to-9 curve: the balanced, full-price day.
+ *  - late     opens at 10 and runs to 11. The after-work crowd is thicker and
+ *             pays 12% more after 6pm, but the payroll carries overtime and the
+ *             staff (or the owner, if there is no staff) carries the night.
+ *
+ * The evening premium deliberately shares the rush window's single 12% bonus:
+ * the rush is the evening crowd, so the two must not multiply.
+ */
+export type TradingHours = 'early' | 'standard' | 'late';
+
+export interface TradingHoursSpec {
+  id: TradingHours;
+  label: string;
+  blurb: string;
+  /** Displayed opening hour (24h). */
+  opensAt: number;
+  /** Displayed closing hour if the quota is not met sooner. */
+  closesAt: number;
+  /** Multiplier on the base spawn interval. >1 means fewer walk-ins per hour. */
+  arrivalIntervalMultiplier: number;
+  /** Multiplier on the day's wage bill. Overtime for the late shift. */
+  wageMultiplier: number;
+  /** Revenue multiplier applied to sales after 18:00 (1 = none). */
+  lateEveningRevenue: number;
+  /** Length of the quota rush window, in seconds. */
+  rushWindowSeconds: number;
+  /** Spawn-interval multiplier inside the quota rush window (<1 = denser). */
+  rushSpawnMultiplier: number;
+  /** Trust lost at close when the shop trades these hours with nobody hired. */
+  unstaffedTrustCost: number;
+  /** Customer patience drain when these hours are worked with no staff. */
+  unstaffedPatienceDrain: number;
+}
+
+export const TRADING_HOURS: Record<TradingHours, TradingHoursSpec> = {
+  early: {
+    id: 'early',
+    label: 'EARLY · 7am',
+    blurb: 'Open at seven, shut when the quota is met. Cheap wages, slow morning trade.',
+    opensAt: 7,
+    closesAt: 19,
+    arrivalIntervalMultiplier: 1.3,
+    wageMultiplier: 0.9,
+    lateEveningRevenue: 1,
+    rushWindowSeconds: 12,
+    rushSpawnMultiplier: 0.8,
+    unstaffedTrustCost: 0,
+    unstaffedPatienceDrain: 1,
+  },
+  standard: {
+    id: 'standard',
+    label: 'STANDARD · 9am',
+    blurb: 'The usual 9-to-9 curve. No premium, no overtime.',
+    opensAt: 9,
+    closesAt: 21,
+    arrivalIntervalMultiplier: 1,
+    wageMultiplier: 1,
+    lateEveningRevenue: 1,
+    rushWindowSeconds: 18,
+    rushSpawnMultiplier: 0.62,
+    unstaffedTrustCost: 0,
+    unstaffedPatienceDrain: 1,
+  },
+  late: {
+    id: 'late',
+    label: 'LATE · 10am',
+    blurb: 'Trade to eleven for the after-work crowd: +12% after 6pm, overtime wages.',
+    opensAt: 10,
+    closesAt: 23,
+    arrivalIntervalMultiplier: 1,
+    wageMultiplier: 1.25,
+    lateEveningRevenue: 1.12,
+    rushWindowSeconds: 26,
+    rushSpawnMultiplier: 0.55,
+    unstaffedTrustCost: -3,
+    unstaffedPatienceDrain: 1.25,
+  },
+};
+
+export const TRADING_HOURS_IDS: TradingHours[] = ['early', 'standard', 'late'];
+
+/** What a trading-hours choice costs and pays, in numbers the HUD can print. */
+export interface TradingHoursQuote {
+  id: TradingHours;
+  label: string;
+  blurb: string;
+  opensAt: number;
+  closesAt: number;
+  /** Walk-ins per hour as a % of the standard day (100 = the same). */
+  customersPerHourPct: number;
+  /** Extra revenue on sales after 18:00. */
+  eveningRevenuePct: number;
+  /** Today's wage bill at this setting, in naira. */
+  wageCost: number;
+  /** Extra naira over the standard wage bill. */
+  wagePremium: number;
+  /** Customer patience as a % of a standard day. Lower means shorter fuses. */
+  patiencePct: number;
+  /** Trust change at close from working these hours unstaffed. */
+  trustDelta: number;
+  /** Customer patience tomorrow morning as a % of today's baseline. */
+  nextMorningPatiencePct: number;
+  /** Quota-rush window in seconds. */
+  rushSeconds: number;
+  staffed: boolean;
+  /** One line that names the trade, not just the modifier. */
+  note: string;
+}
 
 export const PRICE_STANCE: Record<PriceStance, { label: string; blurb: string; revenue: number; trust: number; patience: number; walkout: number }> = {
   under: { label: 'UNDERCUT', blurb: '−12% · goodwill up', revenue: 0.88, trust: 1, patience: 1.15, walkout: 0 },
@@ -529,6 +655,7 @@ export type RunEvent =
   | { type: 'day_ended'; report: DayReport }
   | { type: 'season_ended'; report: EndgameReport }
   | { type: 'rush_window'; seconds: number; reason: 'quota' | 'market_day' }
+  | { type: 'trading_hours_set'; hours: TradingHours; quote: TradingHoursQuote }
   | { type: 'save_due' };
 
 const CUSTOMER_NAMES = [
@@ -625,6 +752,8 @@ export class StoreRun {
       storySeen: [],
       storyFlags: {},
       priceStance: 'fair',
+      tradingHours: 'standard',
+      fatigue: 0,
     };
     const run = new StoreRun(snapshot, seed);
     run.recomputeQuota();
@@ -698,10 +827,13 @@ export class StoreRun {
     const rival = this.rivalOpen ? RUN_CONFIG.rivalArrivalPenalty : 1;
     const fever = this.feverActive ? RUN_CONFIG.feverArrivalBonus : 1;
     const event = rival * fever;
-    const window = this.quotaRushActive ? RUN_CONFIG.rushWindowSpawnMultiplier : 1;
+    // Early opening thins the street out; the late shift's extra crowd arrives
+    // through the longer rush window below, not through a second multiplier.
+    const hours = this.tradingHoursSpec.arrivalIntervalMultiplier;
+    const window = this.quotaRushActive ? this.tradingHoursSpec.rushSpawnMultiplier : 1;
     return Math.max(
       RUN_CONFIG.minSpawnInterval,
-      (base * rush * event * window) / Math.max(0.2, pull)
+      (base * hours * rush * event * window) / Math.max(0.2, pull)
     );
   }
 
@@ -777,11 +909,27 @@ export class StoreRun {
     };
   }
 
-  public dailyWages(): number {
+  /** Base payroll before today's trading-hours premium. */
+  public baseDailyWages(): number {
     return (Object.keys(EMPLOYEES) as EmployeeRole[]).reduce(
       (sum, role) => sum + this.s.employees[role].count * EMPLOYEES[role].dailyWage,
       0
     );
+  }
+
+  public dailyWages(): number {
+    return Math.round(this.baseDailyWages() * this.tradingHoursSpec.wageMultiplier);
+  }
+
+  public get staffCount(): number {
+    return (Object.keys(EMPLOYEES) as EmployeeRole[]).reduce(
+      (sum, role) => sum + this.s.employees[role].count,
+      0
+    );
+  }
+
+  public get hasStaff(): boolean {
+    return this.staffCount > 0;
   }
 
   /** Average gross margin of one basket, used for UI hints and offline estimates. */
@@ -811,9 +959,10 @@ export class StoreRun {
     return Math.min(1, Math.max(0, Math.max(byQuota, byClock)));
   }
 
-  /** 9:00 at open, 21:00 at close. The HUD's `onHour` receives the 0..1 version of the same day. */
+  /** The shop's clock follows the chosen shape: 7-19, 9-21 or 10-23. */
   public get hourOfDay(): number {
-    return 9 + 12 * this.dayProgress;
+    const spec = this.tradingHoursSpec;
+    return spec.opensAt + (spec.closesAt - spec.opensAt) * this.dayProgress;
   }
 
   /**
@@ -1045,18 +1194,115 @@ export class StoreRun {
     return this.s.priceStance;
   }
 
+  // ------------------------------------------------------- trading hours
+
+  public get tradingHours(): TradingHours {
+    return this.s.tradingHours;
+  }
+
+  public get tradingHoursSpec(): TradingHoursSpec {
+    return TRADING_HOURS[this.s.tradingHours] ?? TRADING_HOURS.standard;
+  }
+
+  /** Today's hours, one tap. Sticky across days until the player taps again. */
+  public setTradingHours(hours: TradingHours): TradingHours {
+    const next: TradingHours = TRADING_HOURS[hours] ? hours : 'standard';
+    this.s.tradingHours = next;
+    const quote = this.tradingHoursQuote;
+    this.emit({ type: 'trading_hours_set', hours: next, quote });
+    return next;
+  }
+
+  /**
+   * The customer-facing fuse while the shop is open. A late night with nobody
+   * hired shortens tempers; fatigue carried from last night shortens them again.
+   * A staffed late shift pays overtime instead, so the queue is not punished.
+   */
+  public get patienceDrain(): number {
+    const spec = this.tradingHoursSpec;
+    const hoursDrain = spec.id === 'late' && !this.hasStaff ? spec.unstaffedPatienceDrain : 1;
+    const fatigueDrain = this.hasStaff ? 1 : 1 + 0.12 * this.s.fatigue;
+    return hoursDrain * fatigueDrain;
+  }
+
+  /** Patience available tomorrow morning, as a multiplier (1 = no hangover). */
+  public get nextDayPatienceMultiplier(): number {
+    if (this.hasStaff) return 1;
+    return 1 / (1 + 0.12 * this.s.fatigue);
+  }
+
+  /** Late trading with no payroll: the trust cost is taken at close. */
+  public get unstaffedHoursTrustCost(): number {
+    const spec = this.tradingHoursSpec;
+    return spec.id === 'late' && !this.hasStaff ? spec.unstaffedTrustCost : 0;
+  }
+
+  /** The concrete numbers behind one option, including today's actual payroll. */
+  public quoteFor(hours: TradingHours): TradingHoursQuote {
+    const spec = TRADING_HOURS[hours];
+    const staffed = this.hasStaff;
+    const baseWages = this.baseDailyWages();
+    const wageCost = Math.round(baseWages * spec.wageMultiplier);
+    const hoursDrain = spec.id === 'late' && !staffed ? spec.unstaffedPatienceDrain : 1;
+    const todayDrain = hoursDrain * (staffed ? 1 : 1 + 0.12 * this.s.fatigue);
+    // Tonight's late shift leaves fatigue for tomorrow; a staffed shop absorbs it
+    // in morale (throughput) rather than in the customer's fuse.
+    const nextFatigue = spec.id === 'late' ? (staffed ? 1 : 2) : 0;
+    const nextDrain = staffed ? 1 : 1 + 0.12 * nextFatigue;
+    const trustDelta = spec.id === 'late' && !staffed ? spec.unstaffedTrustCost : 0;
+    const premium = wageCost - baseWages;
+
+    const parts: string[] = [];
+    parts.push(`${Math.round(100 / spec.arrivalIntervalMultiplier)}% walk-ins/hr`);
+    if (spec.lateEveningRevenue > 1) parts.push(`+${Math.round((spec.lateEveningRevenue - 1) * 100)}% after 6pm`);
+    if (premium !== 0) parts.push(`${premium > 0 ? '+' : '−'}₦${Math.abs(premium).toLocaleString()} wages`);
+    if (trustDelta < 0) parts.push(`${trustDelta} trust if unstaffed`);
+    if (nextFatigue > 0) parts.push(`${nextFatigue} fatigue tomorrow`);
+
+    return {
+      id: spec.id,
+      label: spec.label,
+      blurb: spec.blurb,
+      opensAt: spec.opensAt,
+      closesAt: spec.closesAt,
+      customersPerHourPct: Math.round(100 / spec.arrivalIntervalMultiplier),
+      eveningRevenuePct: Math.round((spec.lateEveningRevenue - 1) * 100),
+      wageCost,
+      wagePremium: premium,
+      patiencePct: Math.round(100 / todayDrain),
+      trustDelta,
+      nextMorningPatiencePct: Math.round(100 / nextDrain),
+      rushSeconds: spec.rushWindowSeconds,
+      staffed,
+      note: parts.join(' · '),
+    };
+  }
+
+  public get tradingHoursQuote(): TradingHoursQuote {
+    return this.quoteFor(this.s.tradingHours);
+  }
+
+  /** All three options, in the order the HUD should show them. */
+  public get tradingHoursQuotes(): TradingHoursQuote[] {
+    return TRADING_HOURS_IDS.map((id) => this.quoteFor(id));
+  }
+
+  /** Sales after 6pm pay the late premium; the rush pays the same bonus once. */
+  public get lateEveningActive(): boolean {
+    return this.tradingHoursSpec.lateEveningRevenue > 1 && this.hourOfDay >= 18;
+  }
+
   /**
    * What a sale is actually worth. Four things move it: the counter's stance,
-   * GreenCross' presence, their price war, and the evening rush. Margin is the
-   * whole game, so every one of them is a visible number, not a vibe.
+   * GreenCross' presence, their price war, and the evening. The evening bonus is
+   * a single 12%: the quota rush, a market day and late trading all describe the
+   * same after-work crowd, so they must not stack into 25%.
    */
   public get revenueMultiplier(): number {
     let m = PRICE_STANCE[this.s.priceStance].revenue;
     if (this.rivalOpen) m *= RUN_CONFIG.rivalRevenuePenalty;
     if (this.priceWarActive) m *= RUN_CONFIG.priceWarRevenueHit;
-    // A market day and the evening window are two halves of the same promise the
-    // HUD prints: the street comes, and it pays 12% more while it is here.
-    if (this.rushWindowActive) m *= RUN_CONFIG.rushWindowRevenueBonus;
+    if (this.rushWindowActive || this.lateEveningActive) m *= RUN_CONFIG.rushWindowRevenueBonus;
     return m;
   }
 
@@ -1194,8 +1440,8 @@ export class StoreRun {
     }
     if (!this.rushWindowFired && !this.s.rushActive && this.s.servedToday >= this.s.dailyQuota * RUN_CONFIG.rushWindowAtQuotaShare) {
       this.rushWindowFired = true;
-      this.rushWindowUntil = this.dayClock + RUN_CONFIG.rushWindowDuration;
-      this.emit({ type: 'rush_window', seconds: RUN_CONFIG.rushWindowDuration, reason: 'quota' });
+      this.rushWindowUntil = this.dayClock + this.tradingHoursSpec.rushWindowSeconds;
+      this.emit({ type: 'rush_window', seconds: this.tradingHoursSpec.rushWindowSeconds, reason: 'quota' });
     }
 
     // 1. Customer arrivals, capped by the day's quota and the queue.
@@ -1214,12 +1460,13 @@ export class StoreRun {
     // Premium pricing costs patience: a customer who feels overcharged leaves
     // faster, which is the counterweight that makes the extra 18% a decision.
     const stancePatience = PRICE_STANCE[this.s.priceStance].patience;
+    const hoursPatience = this.patienceDrain;
     for (let i = this.s.queue.length - 1; i >= 0; i--) {
       const c = this.s.queue[i];
       // Warmup: the first seconds of a day belong to the player getting oriented,
       // not to the queue. Trust used to bleed before the player could move.
       if (this.dayClock > RUN_CONFIG.patienceWarmupSeconds) {
-        c.patience -= (step * cleanerDamping) / stancePatience;
+        c.patience -= (step * cleanerDamping * hoursPatience) / stancePatience;
       }
       if (c.patience <= 0) {
         this.s.queue.splice(i, 1);
@@ -1550,13 +1797,28 @@ export class StoreRun {
         debtAfter: this.s.debt,
         trust: this.s.trust,
         bankrupt: true,
+        hours: this.s.tradingHours,
+        wagePremium: 0,
+        fatigueAfter: this.s.fatigue,
       };
     }
-    const wages = this.dailyWages();
+    const spec = this.tradingHoursSpec;
+    const staffed = this.hasStaff;
+    const baseWages = this.baseDailyWages();
+    const wages = Math.round(baseWages * spec.wageMultiplier);
+    const wagePremium = wages - baseWages;
     const overhead = RUN_CONFIG.dailyOverhead;
     const revenue = this.s.stats.revenue;
     const cogs = this.s.stats.cogs;
     const net = revenue - cogs - wages - overhead;
+
+    // Late trading without a payroll is the owner's own back: the street sees a
+    // tired counter and charges for it. With staff, the cost is the overtime in
+    // `wages` above, not a trust hit.
+    const hoursTrustCost = spec.id === 'late' && !staffed ? spec.unstaffedTrustCost : 0;
+    if (hoursTrustCost !== 0) {
+      this.s.trust = Math.max(0, Math.min(100, this.s.trust + hoursTrustCost));
+    }
 
     this.s.cash -= wages + overhead;
     this.s.stats.wages += wages;
@@ -1564,7 +1826,8 @@ export class StoreRun {
     this.s.stats.net = net;
     if (net > this.s.stats.bestDayNet) this.s.stats.bestDayNet = net;
 
-    // Unpaid wages: morale drops, staff may quit.
+    // Unpaid wages: morale drops, staff may quit. A paid late shift still costs
+    // the staff their evening: the fatigue shows up as tomorrow's throughput.
     const arrears = this.s.cash < 0;
     for (const role of Object.keys(EMPLOYEES) as EmployeeRole[]) {
       const emp = this.s.employees[role];
@@ -1578,7 +1841,10 @@ export class StoreRun {
         }
       } else {
         emp.arrearsDays = 0;
-        emp.morale = Math.min(100, emp.morale + 4);
+        // A late shift costs the staff their recovery: morale holds instead of
+        // climbing. It is a real cost the next morning, not a death spiral.
+        const rest = spec.id === 'late' ? 0 : 4;
+        emp.morale = Math.max(0, Math.min(100, emp.morale + rest));
       }
     }
     if (this.s.cash < 0) this.s.cash = 0;
@@ -1588,6 +1854,7 @@ export class StoreRun {
     const profit = Math.max(0, net);
     const debtRepaid = this.payDebt(Math.floor(profit * (this.s.debtServiceShare ?? RUN_CONFIG.debtServiceShare)));
 
+    const nextFatigue = spec.id === 'late' ? (staffed ? 1 : 2) : 0;
     const report: DayReport = {
       day: this.s.day,
       served: this.s.servedToday,
@@ -1601,6 +1868,9 @@ export class StoreRun {
       debtAfter: this.s.debt,
       trust: this.s.trust,
       bankrupt: this.s.cash <= 0 && this.s.debt > 0 && !this.isAutomated,
+      hours: spec.id,
+      wagePremium,
+      fatigueAfter: nextFatigue,
     };
     this.s.dayLog.push(report);
     this.emit({ type: 'day_ended', report });
@@ -1609,6 +1879,7 @@ export class StoreRun {
     // Advance the calendar.
     this.s.day += 1;
     this.s.servedToday = 0;
+    this.s.fatigue = nextFatigue;
     this.dayClock = 0;
     this.rushWindowUntil = -1;
     this.rushWindowFired = false;
@@ -1827,6 +2098,10 @@ export class StoreRun {
     if (!raw || typeof raw !== 'object') return null;
     const candidate = migrateToSnapshot(raw as Record<string, unknown>);
     if (!candidate) return null;
+    // Saves written before trading hours existed (or with a bad value) trade the
+    // standard day; fatigue is a 0..2 counter and never negative.
+    if (!TRADING_HOURS[candidate.tradingHours as TradingHours]) candidate.tradingHours = 'standard';
+    candidate.fatigue = Math.max(0, Math.min(2, Math.round(Number(candidate.fatigue) || 0)));
     const run = new StoreRun(candidate, candidate.seed);
     return run;
   }
