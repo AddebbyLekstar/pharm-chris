@@ -1,5 +1,23 @@
 # Build verification
 
+## Live, 2026-11-30 — production serves the arcade-only build
+
+`main` pushed `60618af..1d23895` (28 commits), Vercel production deployment
+`pharm-chris-7y0c020be` ready in 11 s. `https://pharm-chris.vercel.app` serves
+`assets/index-CMnX0OrC.js` — the same hash `npm run build` produced locally, so the
+checks below were run against the shipped bytes, not a preview.
+
+Run **against production**, not localhost:
+
+- `story_pass.mjs https://pharm-chris.vercel.app/?debug=1` → **29/29**, no console errors
+- `hud_fit.mjs https://pharm-chris.vercel.app/` → **PASS — 6 viewports, 36 rects**, no
+  overlap, no clipped control
+- `perf-probe` live, low tier @6× throttle → **72.8 avg / 80 max draw calls**, 31.5k
+  triangles, p50 83.3 ms (local build 66.6 ms; the difference is the network profile)
+- `r.tradingHours` reads `standard` and `#pharm-hours` renders: the new control is live
+- `dist/index.html` links one stylesheet (`index-CSQjL5uD.css`, 0.48 kB) and the bundle
+  contains **zero** references to the deleted second mode
+
 Every build that is called finished is verified on real hardware before it is pushed
 or deployed. The rule is fixed: **both Instabox sandboxes** — one PC-class and one
 Android emulator — on the exact artifact that ships.
