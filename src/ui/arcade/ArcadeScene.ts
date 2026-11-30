@@ -666,30 +666,47 @@ export class ArcadeScene {
   }
 
   /**
-   * Merge the queued ground quads. Materials are shared per opacity, so the whole
-   * shop's contact shading costs one draw call per distinct opacity instead of one
-   * per quad.
+   * Merge the queued ground quads into a single draw.
+   *
+   * The quads differ only in opacity. Rather than one material (and one draw) per
+   * opacity, bake the opacity into the alpha of a four-component vertex colour:
+   * three multiplies vertex alpha into the fragment exactly as it multiplied the
+   * material's uniform opacity, and the shader blends the same values. Four black
+   * quads, one material, one draw.
    */
   private flushShadows(): void {
     if (!this.staticShadows.length) return;
-    const byOpacity = new Map<number, THREE.BufferGeometry[]>();
+    const geos: THREE.BufferGeometry[] = [];
     for (const { geo, opacity } of this.staticShadows) {
-      const bucket = byOpacity.get(opacity) ?? [];
-      bucket.push(geo);
-      byOpacity.set(opacity, bucket);
+      const flat = geo.index ? geo.toNonIndexed() : geo;
+      if (flat !== geo) geo.dispose();
+      const position = flat.getAttribute('position');
+      const colors = new Float32Array(position.count * 4);
+      for (let i = 0; i < position.count; i++) {
+        colors[i * 4] = 0;
+        colors[i * 4 + 1] = 0;
+        colors[i * 4 + 2] = 0;
+        colors[i * 4 + 3] = opacity;
+      }
+      flat.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+      geos.push(flat);
     }
-    for (const [opacity, geos] of byOpacity) {
-      const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
-      if (!merged) continue;
-      if (merged !== geos[0]) for (const geo of geos) geo.dispose();
-      const mesh = new THREE.Mesh(
-        merged,
-        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity, depthWrite: false })
-      );
-      mesh.name = `pharm-ground-shadow-${opacity}`;
-      mesh.renderOrder = 1;
-      this.group.add(mesh);
-    }
+    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+    if (!merged) return;
+    if (merged !== geos[0]) for (const geo of geos) geo.dispose();
+    const mesh = new THREE.Mesh(
+      merged,
+      new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 1,
+        vertexColors: true,
+        depthWrite: false,
+      })
+    );
+    mesh.name = 'pharm-ground-shadows';
+    mesh.renderOrder = 1;
+    this.group.add(mesh);
     this.staticShadows = [];
   }
 
