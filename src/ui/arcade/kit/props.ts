@@ -1586,7 +1586,19 @@ export function buildDressing(placements: DressingPlacement[] = DRESSING): THREE
       if (merged !== faces[0]) for (const geo of faces) geo.dispose();
       const mesh = new THREE.Mesh(
         merged,
-        new THREE.MeshStandardMaterial({ map: posterAtlas(), roughness: 0.72, metalness: 0 })
+        new THREE.MeshStandardMaterial({
+          map: posterAtlas(),
+          roughness: 0.72,
+          metalness: 0,
+          // The printed face is laid on the brass backing plate, coplanar with it.
+          // A fixed draw order used to decide the tie; once the backing is merged
+          // into a family bucket the order changes and the plate dithers through
+          // the print. Offset the decal toward the camera, which is what the
+          // depth buffer wants for a decal regardless of draw order.
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
       );
       mesh.name = 'dressing-wallpaper';
       mesh.castShadow = true;

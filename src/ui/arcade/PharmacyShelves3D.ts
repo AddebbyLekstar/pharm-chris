@@ -98,6 +98,10 @@ export class PharmacyShelves3D {
       : null;
 
     const labelGeos: THREE.BufferGeometry[] = [];
+    // One plate per bay, but every plate is the same chamfered block: four bays
+    // had four materials on four meshes for four draws. Collect them and emit a
+    // single InstancedMesh with per-instance colour instead.
+    const plateSpecs: Array<{ x: number; z: number; color: THREE.Color }> = [];
     for (const conf of this.shelfConfigs) {
       const shelfBay = new THREE.Group();
       shelfBay.position.copy(conf.position);
@@ -155,12 +159,11 @@ export class PharmacyShelves3D {
 
       // Category header: a plate with the bay's colour and, when the surface pass is
       // on, real words. The eye finds labels before geometry.
-      const plate = new THREE.Mesh(
-        chamferBox(1.5, 0.3, 0.15, 0.02),
-        new THREE.MeshStandardMaterial({ color: new THREE.Color(conf.color), roughness: 0.4 })
-      );
-      plate.position.set(0, 2.72, facing * 0.45);
-      shelfBay.add(plate);
+      plateSpecs.push({
+        x: conf.position.x,
+        z: conf.position.z + facing * 0.45,
+        color: new THREE.Color(conf.color),
+      });
 
       if (surf && labelAtlas && labelMat) {
         const cell = shelfLabelUV(Math.max(0, this.shelfConfigs.findIndex((c) => c.category === conf.category)));
@@ -272,6 +275,26 @@ export class PharmacyShelves3D {
 
     mergeRig(framesRoot);
     this.group.add(framesRoot);
+
+    // Four plates, one draw. `instanceColor` is multiplied into a white base, so
+    // each bay keeps its exact colour; the geometry and roughness are shared.
+    if (plateSpecs.length) {
+      const plates = new THREE.InstancedMesh(
+        chamferBox(1.5, 0.3, 0.15, 0.02),
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }),
+        plateSpecs.length
+      );
+      plates.name = 'shelf-plates';
+      const matrix = new THREE.Matrix4();
+      plateSpecs.forEach((spec, i) => {
+        matrix.makeTranslation(spec.x, 2.72, spec.z);
+        plates.setMatrixAt(i, matrix);
+        plates.setColorAt(i, spec.color);
+      });
+      plates.instanceMatrix.needsUpdate = true;
+      if (plates.instanceColor) plates.instanceColor.needsUpdate = true;
+      this.group.add(plates);
+    }
 
     // Four label quads, one draw: same geometry, same material, different UV cell.
     if (labelGeos.length && labelMat) {

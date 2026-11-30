@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import { flattenStaticMaterials } from '../../src/ui/arcade/art';
 import {
   DRESSING,
   NO_GO_CENTRES,
@@ -172,6 +174,37 @@ describe('shop dressing', () => {
     // future prop ships a high-segment cylinder or an unsmoothed sphere by
     // accident. Draw calls are the phone's budget; this is a tripwire.
     expect(dressingTriangles(group)).toBeLessThan(24000);
+  });
+
+  it('folds the family colour buckets into one draw each without moving a triangle', () => {
+    const group = buildDressing();
+    const beforeMeshes = dressingDrawCalls(group);
+    const beforeTris = dressingTriangles(group);
+    const stats = flattenStaticMaterials(group);
+    const after = dressingDrawCalls(group);
+
+    // Sixteen colour buckets become one per family (plus the textures, glass and
+    // the lamp, which are deliberately left alone).
+    expect(stats.before).toBeGreaterThan(10);
+    expect(after).toBeLessThan(beforeMeshes);
+    expect(after).toBeLessThanOrEqual(10);
+    // The merge re-orders vertices, never adds or drops a triangle.
+    expect(dressingTriangles(group)).toBe(beforeTris);
+
+    // Colour moved into the vertex slot: one white family material, colour per
+    // vertex. If a merged mesh still carried its colour on the material, every
+    // prop in that family would render in the first prop's colour.
+    let merged = 0;
+    group.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.userData.flattened) return;
+      merged++;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      expect(mat.color.getHex()).toBe(0xffffff);
+      expect(mat.vertexColors).toBe(true);
+      expect(mesh.geometry.getAttribute('color')).toBeTruthy();
+    });
+    expect(merged).toBe(stats.after);
   });
 
   it('turns the wall clock hands without adding a mesh', () => {
