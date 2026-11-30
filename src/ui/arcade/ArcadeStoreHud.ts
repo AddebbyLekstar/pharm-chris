@@ -1,4 +1,18 @@
-import { EMPLOYEES, EmployeeRole, DayReport, LICENSE_TIERS, PRICE_STANCE, PriceStance, RUN_CONFIG, StoreRun, UPGRADES, UpgradeId } from '../../sim/progression';
+import {
+  EMPLOYEES,
+  EmployeeRole,
+  DayReport,
+  LICENSE_TIERS,
+  PRICE_STANCE,
+  PriceStance,
+  RUN_CONFIG,
+  StoreRun,
+  TRADING_HOURS,
+  TradingHours,
+  TradingHoursQuote,
+  UPGRADES,
+  UpgradeId,
+} from '../../sim/progression';
 import { SPEAKER_ROLE, StoryBeat } from '../../sim/story';
 import { Onboarding, ONBOARDING_DONE, nextObjective } from '../../sim/onboarding';
 import { EndgameReport } from '../../sim/types';
@@ -74,6 +88,7 @@ export const hudShellHtml = (): string => `
       <div id="pharm-shutter" aria-hidden="true"></div>
       <div class="hud-bottom">
         <div class="hint"><span id="hud-hint">WASD / drag to move — hold still on a zone to act</span></div>
+        <div id="pharm-hours" role="group" aria-label="Trading hours"></div>
         <div id="pharm-stance" role="group" aria-label="Counter pricing">
           <span class="lab">PRICE</span>
           <button type="button" data-stance="under">−12%</button>
@@ -90,6 +105,59 @@ export const hudShellHtml = (): string => `
       </div>
       <div id="pharm-debug"></div>
     `;
+
+/**
+ * The clock as the shop speaks it: 7–7, 9–9, 10–11. Noon and midnight read as 12.
+ */
+const clock12 = (hour: number): string => String(hour % 12 === 0 ? 12 : hour % 12);
+
+/**
+ * One trading-hours option. The bold word comes from the sim's label and the
+ * small line carries the number that moves for that option — derived from the
+ * spec, so a rebalance in progression.ts changes the button too.
+ */
+const hoursButtonHtml = (q: TradingHoursQuote, active: TradingHours): string => {
+  const spec = TRADING_HOURS[q.id];
+  const on = q.id === active;
+  const wagePct = Math.round((1 - spec.wageMultiplier) * 100);
+  const bits = [`${clock12(q.opensAt)}–${clock12(q.closesAt)}`];
+  if (wagePct > 0) bits.push(`−${wagePct}% wages`);
+  if (wagePct < 0) bits.push(`+${-wagePct}% overtime`);
+  if (q.eveningRevenuePct > 0) bits.push(`+${q.eveningRevenuePct}% evenings`);
+  return `<button type="button" class="hours-btn${on ? ' on' : ''}" data-hours="${q.id}" aria-pressed="${on}" title="${q.blurb}"><b>${q.label.split('·')[0].trim()}</b><span>${bits.join(' · ')}</span></button>`;
+};
+
+/**
+ * The confirmation line: the actual numbers for the chosen mode, straight from
+ * `tradingHoursQuote`. Nothing here is a copy of the balance — the wage figure
+ * is today's payroll including staff, and the unstaffed warning only exists
+ * because the quote says the shop has no staff.
+ */
+export const tradingHoursNoteText = (r: StoreRun): string => {
+  const q = r.tradingHoursQuote;
+  const naira = (n: number) => `₦${Math.round(n).toLocaleString('en-NG')}`;
+  const parts = [
+    `${q.opensAt}–${q.closesAt}`,
+    `${q.customersPerHourPct}% walk-ins/hr`,
+    `${q.rushSeconds}s rush`,
+    `wages ${naira(q.wageCost)}`,
+  ];
+  if (q.wagePremium !== 0) parts.push(`(${q.wagePremium > 0 ? '+' : '−'}${naira(Math.abs(q.wagePremium))})`);
+  if (q.patiencePct !== 100) parts.push(`patience ${q.patiencePct}%`);
+  if (q.nextMorningPatiencePct !== 100) parts.push(`tomorrow ${q.nextMorningPatiencePct}%`);
+  if (q.trustDelta < 0) parts.push(`UNSTAFFED: −${Math.abs(q.trustDelta)} trust at close`);
+  return parts.join(' · ');
+};
+
+/**
+ * The whole control, exported so the render test runs against the markup the
+ * game ships. The shell ships an empty `#pharm-hours`; the first paint fills it
+ * from the sim, so no wage or trust number is ever authored in HTML.
+ */
+export const tradingHoursPanelHtml = (r: StoreRun): string => {
+  const buttons = r.tradingHoursQuotes.map((q) => hoursButtonHtml(q, r.tradingHours)).join('');
+  return `<span class="lab">HOURS</span>${buttons}<em id="pharm-hours-note" aria-live="polite">${tradingHoursNoteText(r)}</em>`;
+};
 
 /**
  * Drawer markup, exported so the naira render-boundary test covers the real
@@ -352,7 +420,7 @@ export const hudCss = (): string => `
         bottom: calc(var(--hud-gutter) + var(--safe-bottom));
         display: grid; gap: 8px;
         grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: 'hint hint' 'stance invest';
+        grid-template-areas: 'hint hint' 'hours hours' 'stance invest';
         align-items: end;
       }
       #pharm-hud .hint {
@@ -391,19 +459,28 @@ export const hudCss = (): string => `
          width before the stance panel does — the price buttons are the game. */
       @media (max-width: 560px) {
         #pharm-hud .hint { font-size: 0.66rem; padding: 5px 10px; }
+        #pharm-hud .hud-bottom { gap: 6px; }
         #pharm-invest-btn { padding: 0 12px; font-size: 0.78rem; }
         #pharm-invest-btn .badge { font-size: 0.54rem; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        #pharm-debug { bottom: 132px; }
+        #pharm-debug { bottom: 210px; }
       }
       /* Short landscape: chip band and tutorial strip move to the left edge so
          the top-right shelf bay (which projects under the centre strip) stays
          visible, and the hint rides above the stance instead of across the
-         bottom-centre where the cold-chain bay projects. */
+         bottom-centre where the cold-chain bay projects. The hours row cannot
+         span the band here — its full-width row lands on the counter and the
+         antibiotic bay — so it stacks in the right column above INVEST, where
+         the floor is empty. */
       @media (orientation: landscape) and (max-height: 560px) {
         #pharm-hud .hud-top { align-items: flex-start; }
         #pharm-hud .topbar, #pharm-hud #pharm-objective, #pharm-hud #pharm-toasts { align-self: flex-start; }
-        #pharm-hud .hud-bottom { grid-template-areas: 'hint invest' 'stance invest'; }
+        #pharm-hud .hud-bottom { grid-template-areas: 'hint hours' 'stance invest'; }
         #pharm-hud .hint { justify-self: start; width: max-content; text-align: left; }
+        #pharm-hours { max-width: 160px; }
+        #pharm-hours .lab { display: none; }
+        #pharm-hours button b { font-size: 0.5rem; letter-spacing: 0.02em; }
+        #pharm-hours button span { font-size: 0.44rem; }
+        #pharm-hours em { font-size: 0.46rem; }
       }
       /* Narrow phones: six stats become a 3 x 2 ledger, equal cells, no ragged wrap. */
       @media (max-width: 430px) {
@@ -612,6 +689,45 @@ export const hudCss = (): string => `
         #pharm-stance button { padding: 0 6px; font-size: 0.58rem; }
       }
 
+      /* Trading hours: one tap, and the numbers it moves. The three buttons are
+         44 high so a thumb can hit one; the note underneath is the sim's own
+         quote for the chosen mode. Both rows share one panel because the band
+         is already tight: a second bordered card cost 14px of shop floor. */
+      #pharm-hours {
+        grid-area: hours; justify-self: stretch;
+        z-index: 14; pointer-events: auto;
+        display: flex; flex-wrap: wrap; align-items: stretch; gap: 3px 4px;
+        box-sizing: border-box; min-height: 52px;
+        padding: 3px 5px; border: 1px solid var(--pharm-ink); border-radius: 3px;
+        background: rgba(244, 234, 216, 0.94); box-shadow: 0 2px 0 rgba(43, 33, 25, 0.5);
+        font-family: var(--pharm-body); color: var(--pharm-ink);
+      }
+      #pharm-hours .lab { font-size: 0.5rem; letter-spacing: 0.16em; opacity: 0.6; align-self: center; }
+      #pharm-hours button {
+        flex: 1 1 0; min-width: 44px; min-height: 44px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+        padding: 2px 3px;
+        border: 1px solid rgba(43, 33, 25, 0.35); border-radius: 2px;
+        background: transparent; color: inherit;
+        font-family: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+        line-height: 1.08;
+      }
+      #pharm-hours button b { font-size: 0.6rem; font-weight: 800; letter-spacing: 0.05em; }
+      #pharm-hours button span { font-size: 0.46rem; opacity: 0.7; }
+      #pharm-hours button.on { background: var(--pharm-ink); color: var(--pharm-cream); border-color: var(--pharm-ink); }
+      #pharm-hours button.on span { opacity: 0.84; }
+      #pharm-hours button:focus-visible { outline: 2px solid var(--pharm-ochre); outline-offset: 1px; }
+      #pharm-hours em {
+        flex: 1 1 100%; font-style: normal; font-size: 0.54rem; line-height: 1.2;
+        opacity: 0.92; font-weight: 600; font-variant-numeric: tabular-nums;
+      }
+      /* The unstaffed late night is the one line that must not read as detail. */
+      #pharm-hours em.warn { color: #9a3b2a; opacity: 1; font-weight: 700; }
+      @media (max-width: 560px) {
+        #pharm-hours { padding: 3px 4px; }
+        #pharm-hours button b { font-size: 0.55rem; }
+      }
+
       /* Evening rush: one window a day, announced, +12% on every sale.
          Anchored to the rail it lives in, so it always clears the controls
          below it no matter how tall the stance panel gets. */
@@ -806,6 +922,9 @@ export class ArcadeStoreHud {
   private modalHost!: HTMLElement;
   private stanceEl!: HTMLElement;
   private stanceNote!: HTMLElement;
+  private hoursEl!: HTMLElement;
+  private hoursNote!: HTMLElement;
+  private lastHoursNote = '';
   private rushEl!: HTMLElement;
   private rushTimer: number | null = null;
   private weatherEl!: HTMLElement;
@@ -886,6 +1005,22 @@ export class ArcadeStoreHud {
       this.cb.onSave();
     });
     this.setStanceUi(this.run.priceStance);
+
+    // Trading hours: the same one-tap pattern as the price. The panel is painted
+    // from the sim once, then only the active mark and the quote line move.
+    this.hoursEl = hud.querySelector('#pharm-hours')!;
+    setNairaHtml(this.hoursEl, tradingHoursPanelHtml(this.run));
+    this.hoursNote = this.hoursEl.querySelector('#pharm-hours-note') as HTMLElement;
+    this.lastHoursNote = tradingHoursNoteText(this.run);
+    this.hoursEl.addEventListener('click', (ev) => {
+      const btn = (ev.target as HTMLElement).closest('button[data-hours]') as HTMLElement | null;
+      if (!btn) return;
+      const hours = btn.dataset.hours as TradingHours;
+      if (!hours || hours === this.run.tradingHours) return;
+      this.run.setTradingHours(hours);
+      this.setHoursUi();
+      this.cb.onSave();
+    });
     this.rushEl = hud.querySelector('#pharm-rush')!;
     this.weatherEl = hud.querySelector('#pharm-weather')!;
     this.hourEl = hud.querySelector('#pharm-hour')!;
@@ -974,6 +1109,26 @@ export class ArcadeStoreHud {
     // then it is the one thing the buttons cannot tell you.
     this.stanceNote.classList.toggle('cond', /GreenCross/.test(this.run.marginNote));
     this.stanceNote.style.color = stance === 'premium' ? '#9a3b2a' : '';
+  }
+
+  /**
+   * Mark the chosen shift and print what it costs today. The numbers come from
+   * `tradingHoursQuote`, so hiring a cashier changes the wage line and the
+   * unstaffed warning disappears without the HUD knowing why.
+   */
+  public setHoursUi(): void {
+    if (!this.hoursEl) return;
+    for (const btn of Array.from(this.hoursEl.querySelectorAll('button[data-hours]'))) {
+      const el = btn as HTMLElement;
+      const on = el.dataset.hours === this.run.tradingHours;
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-pressed', String(on));
+    }
+    const note = tradingHoursNoteText(this.run);
+    if (note === this.lastHoursNote) return;
+    this.lastHoursNote = note;
+    setNairaText(this.hoursNote, note);
+    this.hoursNote.classList.toggle('warn', this.run.tradingHoursQuote.trustDelta < 0);
   }
 
   /**
@@ -1104,6 +1259,9 @@ export class ArcadeStoreHud {
     if (this.stanceNote && this.lastStanceNote !== this.run.marginNote) {
       this.setStanceUi(this.run.priceStance);
     }
+    // The hours quote depends on payroll and on what the player tapped, not on
+    // the cash key: keep it honest after a hire, a fire or a day change.
+    this.setHoursUi();
   }
 
   private objectiveFor(ctx: HudContext): string {

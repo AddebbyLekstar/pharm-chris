@@ -2,11 +2,12 @@
  * The phone HUD composition gate.
  *
  * The brief: on a cheap Android phone (320x568) and an iPhone (390x844, notch
- * and home indicator), the chips, the tutorial strip, the stance panel, the
- * hint bar and the INVEST pad must never collide, every control must be at
- * least 44x44 CSS px, the drawer and the day ledger must scroll instead of
- * clipping, and none of that chrome may cover the point the player is standing
- * on (the camera always frames the player; the HUD must not take that away).
+ * and home indicator), the chips, the tutorial strip, the trading-hours row,
+ * the stance panel, the hint bar and the INVEST pad must never collide, every
+ * control must be at least 44x44 CSS px, the drawer and the day ledger must
+ * scroll instead of clipping, and none of that chrome may cover the point the
+ * player is standing on (the camera always frames the player; the HUD must not
+ * take that away).
  *
  * Method: WebKit (the engine the game ships to on iOS) at every viewport in the
  * brief, with the real app running behind the HUD. Rectangles are read with
@@ -49,6 +50,7 @@ const ZONES = [
 const SELECTORS = {
   chips: '#pharm-hud .topbar',
   tutorial: '#pharm-objective',
+  hours: '#pharm-hours',
   stance: '#pharm-stance',
   hint: '#pharm-hud .hint',
   invest: '#pharm-invest-btn',
@@ -181,7 +183,7 @@ for (const c of CASES) {
     p.director.paused = true;
     const vp = p.director.viewport;
     const cam = vp.camera;
-    const sels = ['#pharm-hud .topbar', '#pharm-objective', '#pharm-stance', '#pharm-hud .hint', '#pharm-invest-btn'];
+    const sels = ['#pharm-hud .topbar', '#pharm-objective', '#pharm-hours', '#pharm-stance', '#pharm-hud .hint', '#pharm-invest-btn'];
     const rects = sels.map((s) => {
       const r = document.querySelector(s).getBoundingClientRect();
       return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -249,7 +251,7 @@ for (const c of CASES) {
 
   // Free band: the vertical gap between the top cluster and the bottom rail.
   const topBottom = Math.max(...['chips', 'tutorial'].map((n) => base.rects[n].y + base.rects[n].height));
-  const railTop = Math.min(...['hint', 'stance', 'invest'].map((n) => base.rects[n].y));
+  const railTop = Math.min(...['hint', 'hours', 'stance', 'invest'].map((n) => base.rects[n].y));
   const freeBand = railTop - topBottom;
   const freeShare = freeBand / base.viewport.height;
 
@@ -269,13 +271,14 @@ for (const c of CASES) {
     return {
       chips: read('#pharm-hud .topbar'),
       tutorial: read('#pharm-objective'),
+      hours: read('#pharm-hours'),
       stance: read('#pharm-stance'),
       hint: read('#pharm-hud .hint'),
       invest: read('#pharm-invest-btn'),
       viewport: { width: innerWidth, height: innerHeight },
     };
   });
-  const grownNames = ['chips', 'tutorial', 'stance', 'hint', 'invest'];
+  const grownNames = ['chips', 'tutorial', 'hours', 'stance', 'hint', 'invest'];
   for (let i = 0; i < grownNames.length; i++) {
     for (let j = i + 1; j < grownNames.length; j++) {
       const area = overlap(grown[grownNames[i]], grown[grownNames[j]]);
@@ -465,7 +468,7 @@ if (failures.length) {
   console.log('');
   process.exitCode = 1;
 } else {
-  console.log(`PASS — ${rows.length} viewports, ${rows.length * 5} rects, no overlap, no clipped control`);
+  console.log(`PASS — ${rows.length} viewports, ${rows.length * Object.keys(rows[0].rects).length} rects, no overlap, no clipped control`);
   console.log('');
   process.exitCode = 0;
 }
