@@ -133,9 +133,11 @@ describe('sprite batch', () => {
     // The patience bars, the next-in-line pointer and the serving ring live in the
     // same geometry as the bodies, so one draw covers the whole crowd and its HUD.
     // The range is the fixed buffer (bodies + overlays), not six quads.
+    // 16 bodies + 16 * 3 bar quads (cream frame, track, fill) + 16 pointers + 12 ring
+    // segments = 92 quads, 552 indices.
     expect(batch.mesh.geometry.drawRange.count).toBe(batch.indexCount);
-    expect(batch.mesh.geometry.drawRange.count).toBe(456);
-    expect(batch.overlayQuadCount).toBe(60);
+    expect(batch.mesh.geometry.drawRange.count).toBe(552);
+    expect(batch.overlayQuadCount).toBe(76);
   });
 
   it('configures the sprite material as alpha-tested opaque geometry', () => {
