@@ -1,15 +1,19 @@
 import * as THREE from 'three';
 import { DESPAWN_Z, LEAVE_TIMEOUT, QUEUE_SLOTS, ROOM } from './layout';
-import { Customer, Product } from '../../sim/types';
+import { Customer, Product, type CustomerArchetypeId } from '../../sim/types';
 import { PharmChrisEngine } from '../../sim/engine';
 import { PharmacyShelves3D, normalizeCategory } from './PharmacyShelves3D';
 import { ArcadeCustomer } from './ArcadeCustomer';
 import { customerArtMode, SpriteBatch } from './kit/spriteBatch';
 import { customerLook } from './kit/look';
 import { CUSTOMERS_ROSTER } from '../../sim/customers';
+import { CUSTOMER_ARCHETYPES, type StoreRun } from '../../sim/progression';
 
 /** First four customers cast shadows; the tail of the queue does not. */
 const CROWD_SHADOW_LIMIT = 4;
+
+/** Fractions of the fuse the debug crowd is posed at, one per archetype. */
+const DEBUG_PATIENCE = [0.62, 0.26, 0.08, 0.9] as const;
 
 export interface CounterServiceResult {
   success: boolean;
@@ -26,6 +30,12 @@ export interface ArcadeCustomerQueueOptions {
   initialSpawn?: number;
   /** The economy owns the clock; when false the queue never spawns on its own. */
   autoSpawn?: boolean;
+  /**
+   * The economy's live queue. When present the crowd mirrors the real fuse from it
+   * instead of running a parallel clock, so a bar can never drain at the wrong rate
+   * or promise patience the sim has already spent.
+   */
+  run?: Pick<StoreRun, 'queue'>;
 }
 
 export class ArcadeCustomerQueue {
@@ -44,22 +54,30 @@ export class ArcadeCustomerQueue {
   private spawnTimer: number = 0;
   private spawnInterval: number = 6.0;
   public autoSpawn: boolean = true;
+  private readonly run: Pick<StoreRun, 'queue'> | null;
+  /** Seconds since the queue was built; the sprite batch uses it to animate. */
+  private elapsed: number = 0;
 
   constructor(options: ArcadeCustomerQueueOptions) {
     this.engine = options.engine;
     this.shelves = options.shelves;
     this.maxQueue = options.maxQueue ?? 5;
     this.autoSpawn = options.autoSpawn ?? true;
+    this.run = options.run ?? null;
     this.group = new THREE.Group();
 
-    if (customerArtMode() === 'sprites') {
+    const spriteMode = customerArtMode() === 'sprites';
+    // The batch is always built: in rig mode it carries only the patience bars, the
+    // next pointer and the serving ring, which are the same three quads either way
+    // and cost one draw call on top of the rigs.
+    this.sprites = new SpriteBatch(16, { overlaysOnly: !spriteMode });
+    this.sprites.group.name = 'customer-sprite-layer';
+    if (spriteMode) {
       // Rasterise the authored roster up front: a customer appearing with an
       // empty atlas cell would pop in a frame late.
-      this.sprites = new SpriteBatch(16);
-      this.sprites.group.name = 'customer-sprite-layer';
       for (const data of CUSTOMERS_ROSTER) this.sprites.preload(customerLook(data));
-      this.group.add(this.sprites.group);
     }
+    this.group.add(this.sprites.group);
 
     // Spawn initial customers immediately on initialization (default 2)
     const initialSpawn = options.initialSpawn ?? 2;
@@ -84,7 +102,13 @@ export class ArcadeCustomerQueue {
 
     const custData = this.engine.getCurrentCustomer();
     const slotIndex = this.queueLength;
-    const customer = new ArcadeCustomer(custData, slotIndex);
+    const entry = this.queueEntry(custData.id);
+    const customer = new ArcadeCustomer(custData, slotIndex, {
+      archetype: entry?.archetype,
+      patience: entry?.patience,
+      patienceMax: entry?.patienceMax,
+    });
+    if (entry) customer.noteInRun();
 
     this.customers.push(customer);
     this.group.add(customer.mesh);
@@ -92,12 +116,31 @@ export class ArcadeCustomerQueue {
   }
 
   /** Spawns the mesh for a customer the economy has already decided on. */
-  public spawnFrom(data: Customer): ArcadeCustomer | null {
+  public spawnFrom(data: Customer, archetype?: CustomerArchetypeId | null): ArcadeCustomer | null {
     if (this.queueLength >= this.maxQueue) return null;
-    const customer = new ArcadeCustomer(data, this.queueLength);
+    const entry = this.queueEntry(data.id);
+    const customer = new ArcadeCustomer(data, this.queueLength, {
+      archetype: archetype ?? entry?.archetype,
+      patience: entry?.patience,
+      patienceMax: entry?.patienceMax,
+    });
+    if (entry) customer.noteInRun();
     this.customers.push(customer);
     this.group.add(customer.mesh);
     return customer;
+  }
+
+  /**
+   * The economy's queue entry for an id, or null. Linear scan: the queue is at most
+   * six long, and an id map per frame would allocate more than it saves.
+   */
+  private queueEntry(id: string): StoreRun['queue'][number] | null {
+    if (!this.run) return null;
+    const queue = this.run.queue;
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i].id === id) return queue[i];
+    }
+    return null;
   }
 
   public injectCustomer(data: Customer, state: 'walking' | 'queued' | 'serving' = 'serving'): ArcadeCustomer {
@@ -190,11 +233,36 @@ export class ArcadeCustomerQueue {
   public syncSprites(camera?: THREE.Camera): void {
     if (!this.sprites) return;
     this.sprites.sync(this.customers);
-    if (camera) this.sprites.update(camera);
+    if (camera) this.sprites.update(camera, this.elapsed);
+  }
+
+  /**
+   * Mirror the economy's fuse onto the body. Returns true when a customer the sim
+   * has already dropped is still standing here, so the caller can close the gap.
+   */
+  private syncPatience(): boolean {
+    if (!this.run) return false;
+    let lost = false;
+    for (const cust of this.customers) {
+      if (cust.state === 'leaving') continue;
+      const entry = this.queueEntry(cust.data.id);
+      if (entry) {
+        cust.noteInRun();
+        cust.setPatience(entry.patience, entry.patienceMax);
+      } else if (cust.linkedToRun) {
+        // The sim dropped them (patience, brand, price). Leave the way anyone
+        // refused at the counter leaves — it is the walk-out the bar warned about.
+        cust.setLeaving();
+        lost = true;
+      }
+    }
+    return lost;
   }
 
   public update(delta: number): void {
     this.refreshShadowLod();
+    this.elapsed += delta;
+
     // Automatic spawner (legacy path; the arcade economy drives spawning instead)
     if (this.autoSpawn) {
       this.spawnTimer += delta;
@@ -205,6 +273,8 @@ export class ArcadeCustomerQueue {
         }
       }
     }
+
+    if (this.syncPatience()) this.reindexSlots();
 
     // Update all customer movement & animations
     for (let i = this.customers.length - 1; i >= 0; i--) {
@@ -239,5 +309,48 @@ export class ArcadeCustomerQueue {
         removed++;
       }
     }
+  }
+
+  /**
+   * Proof hook for `?debug=1`: replace the visible queue with one of each archetype,
+   * posed at a different point on its fuse. The economy keeps running; these bodies
+   * are not linked to it, so the fuse holds still for the screenshot.
+   */
+  public debugCrowd(
+    archetypes: readonly CustomerArchetypeId[] = ['student', 'mama', 'runner', 'aunty'],
+  ): ArcadeCustomer[] {
+    for (const cust of this.customers) this.group.remove(cust.mesh);
+    this.customers.length = 0;
+    const stamp = Date.now().toString(36);
+    const out: ArcadeCustomer[] = [];
+
+    archetypes.forEach((archetype, idx) => {
+      const template = CUSTOMERS_ROSTER[idx % CUSTOMERS_ROSTER.length];
+      const patienceMax = CUSTOMER_ARCHETYPES[archetype].patienceSeconds;
+      const fraction = DEBUG_PATIENCE[Math.min(idx, DEBUG_PATIENCE.length - 1)];
+      const data: Customer = {
+        ...template,
+        id: `probe_${archetype}_${stamp}_${idx}`,
+        name: CUSTOMER_ARCHETYPES[archetype].displayName,
+        patienceMax,
+      };
+      const customer = new ArcadeCustomer(data, idx, {
+        archetype,
+        patience: patienceMax * fraction,
+        patienceMax,
+      });
+      this.customers.push(customer);
+      this.group.add(customer.mesh);
+      out.push(customer);
+    });
+
+    this.reindexSlots();
+    for (const customer of out) {
+      // Stand them straight in their slots: the proof is of what a player reads in
+      // a settled queue, not of four people walking in from the door.
+      customer.position.set(customer.targetPosition.x, 0, customer.targetPosition.z);
+      customer.update(0.0001);
+    }
+    return out;
   }
 }

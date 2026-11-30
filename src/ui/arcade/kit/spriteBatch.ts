@@ -76,6 +76,35 @@ const ART_FEET_Y = 124;
 /** Eye-to-hair height of the rig, used by the symptom bubble too. */
 export const SPRITE_WORLD_HEIGHT = 2.02;
 
+/**
+ * One cell of the grid is reserved as flat white, not as a person.
+ *
+ * Patience bars, the next-in-line pointer and the serving ring are solid shapes.
+ * Sampling a per-look cell would put a collar or a face in the bar as the atlas
+ * paints; a white cell lets one shader (one draw) carry both the illustrated
+ * bodies and the UI drawn in their world space.
+ */
+export const ATLAS_SOLID_CELL = ATLAS_MAX_LOOKS - 1;
+export const ATLAS_LOOK_CELLS = ATLAS_MAX_LOOKS - 1;
+
+/** Segments in the ochre floor ring under the customer being served. */
+const RING_SEGMENTS = 12;
+
+/**
+ * Vertex colours on this material are linear-light, so an "ochre" written as
+ * 0.72/0.50/0.24 lands on screen as pale sand. These are the sRGB colours the
+ * palette asks for, converted once at module load.
+ */
+function srgb(r: number, g: number, b: number): readonly [number, number, number] {
+  const f = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return [f(r), f(g), f(b)];
+}
+const CALM_OCHRE = srgb(0.78, 0.52, 0.18);
+const WARNING_BRICK = srgb(0.66, 0.2, 0.11);
+const BAR_TRACK = srgb(0.24, 0.17, 0.12);
+const POINTER_OCHRE = srgb(0.86, 0.63, 0.26);
+const RING_OCHRE = srgb(0.9, 0.7, 0.34);
+
 export interface AtlasCell {
   key: string;
   index: number;
@@ -118,6 +147,12 @@ export function lookKey(look: CharacterLook): string {
     look.posture.shoulderTilt,
     look.posture.headTilt,
     look.posture.armOut,
+    look.posture.lean ?? 0,
+    // The archetype props change the drawing, so they change the cell.
+    look.carry ?? 'none',
+    look.phone ? 1 : 0,
+    look.children ?? 0,
+    look.shades ? 1 : 0,
   ].join('|');
 }
 
@@ -131,6 +166,8 @@ export class SpriteAtlas {
   public readonly cellWidth = ATLAS_CELL_W;
   public readonly cellHeight = ATLAS_CELL_H;
   public readonly texture: THREE.Texture;
+  /** Flat white cell used by bars, pointers and the serving ring. */
+  public readonly solid: AtlasCell;
 
   private rowCount = ATLAS_ROWS;
   private readonly cellsByKey = new Map<string, AtlasCell>();
@@ -169,6 +206,23 @@ export class SpriteAtlas {
       data.needsUpdate = true;
       this.texture = data;
     }
+
+    this.solid = {
+      key: '__solid',
+      index: ATLAS_SOLID_CELL,
+      column: ATLAS_SOLID_CELL % this.columns,
+      row: Math.floor(ATLAS_SOLID_CELL / this.columns),
+    };
+    if (this.ctx) {
+      this.ctx.fillStyle = '#ffffff';
+      this.ctx.fillRect(
+        this.solid.column * ATLAS_CELL_W,
+        this.solid.row * ATLAS_CELL_H,
+        ATLAS_CELL_W,
+        ATLAS_CELL_H,
+      );
+      this.texture.needsUpdate = true;
+    }
   }
 
   public get rows(): number {
@@ -200,7 +254,8 @@ export class SpriteAtlas {
     const existing = this.cellsByKey.get(key);
     if (existing) return existing;
 
-    if (this.ordered.length >= ATLAS_MAX_LOOKS && this.ordered.length > 0) {
+    // The last cell is the solid white used by the overlays; looks stop one short.
+    if (this.ordered.length >= ATLAS_LOOK_CELLS && this.ordered.length > 0) {
       // Out of cells: reuse the first rather than resize the texture on a live
       // frame. The roster plus a featured queue is well under this cap.
       return this.ordered[0];
@@ -267,6 +322,7 @@ const up = new THREE.Vector3();
 const back = new THREE.Vector3();
 const upAxis = new THREE.Vector3();
 const bottom = new THREE.Vector3();
+const barBase = new THREE.Vector3();
 const bl = new THREE.Vector3();
 const br = new THREE.Vector3();
 const tl = new THREE.Vector3();
@@ -296,6 +352,83 @@ const shadowTexture = (): THREE.Texture => {
   return texture;
 };
 
+/** Four corners into one quad slot: bl, br, tl, tr. No allocation. */
+function writeQuad(
+  arr: Float32Array,
+  quad: number,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  c: THREE.Vector3,
+  d: THREE.Vector3,
+): void {
+  const p = quad * 12;
+  arr[p] = a.x;
+  arr[p + 1] = a.y;
+  arr[p + 2] = a.z;
+  arr[p + 3] = b.x;
+  arr[p + 4] = b.y;
+  arr[p + 5] = b.z;
+  arr[p + 6] = c.x;
+  arr[p + 7] = c.y;
+  arr[p + 8] = c.z;
+  arr[p + 9] = d.x;
+  arr[p + 10] = d.y;
+  arr[p + 11] = d.z;
+}
+
+/** Collapse a quad to a point so it rasterises nothing but still costs no draw. */
+function hideQuad(arr: Float32Array, quad: number): void {
+  const p = quad * 12;
+  for (let i = 0; i < 12; i++) arr[p + i] = 0;
+}
+
+function setQuadColor(arr: Float32Array, quad: number, r: number, g: number, b: number): void {
+  const p = quad * 12;
+  for (let i = 0; i < 4; i++) {
+    arr[p + i * 3] = r;
+    arr[p + i * 3 + 1] = g;
+    arr[p + i * 3 + 2] = b;
+  }
+}
+
+const barBL = new THREE.Vector3();
+const barBR = new THREE.Vector3();
+const barTL = new THREE.Vector3();
+const barTR = new THREE.Vector3();
+
+/**
+ * A bar in the billboard's plane. `centre` is the bottom edge's midpoint,
+ * `leftInset` and `width` are metres along `rightAxis`, `height` along `upAxis`.
+ */
+function writeBar(
+  arr: Float32Array,
+  quad: number,
+  centre: THREE.Vector3,
+  upAxisV: THREE.Vector3,
+  rightAxis: THREE.Vector3,
+  totalWidth: number,
+  leftInset: number,
+  width: number,
+  height: number,
+): void {
+  const from = -totalWidth / 2 + leftInset;
+  const to = from + width;
+  barBL.copy(centre).addScaledVector(rightAxis, from);
+  barBR.copy(centre).addScaledVector(rightAxis, to);
+  barTL.copy(barBL).addScaledVector(upAxisV, height);
+  barTR.copy(barBR).addScaledVector(upAxisV, height);
+  writeQuad(arr, quad, barBL, barBR, barTL, barTR);
+}
+
+export interface SpriteBatchOptions {
+  /**
+   * Draw only the queue HUD (bars, pointer, floor ring), not the bodies. Used when
+   * `?art=rig` owns the bodies: the indicator still has to be one batch, not a mesh
+   * per customer, so the same geometry carries the overlays over the rigs.
+   */
+  overlaysOnly?: boolean;
+}
+
 export class SpriteBatch {
   public readonly group: THREE.Group;
   public readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -303,20 +436,35 @@ export class SpriteBatch {
   public readonly material: THREE.MeshBasicMaterial;
   public readonly shadowMaterial: THREE.MeshBasicMaterial;
   public readonly atlas: SpriteAtlas;
+  public readonly overlaysOnly: boolean;
 
   private readonly capacity: number;
   private readonly slots: BatchSlot[] = [];
   private readonly indexGeometry: THREE.BufferGeometry;
+  /** Body quads, then two bar quads and a pointer per customer, then the ring. */
+  private readonly bodyQuads: number;
+  private readonly barQuadBase: number;
+  private readonly pointerQuadBase: number;
+  private readonly ringQuadBase: number;
+  private readonly quadTotal: number;
 
-  constructor(capacity = 16) {
+  constructor(capacity = 16, options: SpriteBatchOptions = {}) {
     this.capacity = Math.max(1, Math.floor(capacity));
+    this.overlaysOnly = options.overlaysOnly ?? false;
     this.atlas = new SpriteAtlas();
     this.group = new THREE.Group();
     this.group.name = 'customer-sprites';
 
-    const quads = this.capacity;
+    this.bodyQuads = this.capacity;
+    this.barQuadBase = this.bodyQuads;
+    this.pointerQuadBase = this.bodyQuads * 3;
+    this.ringQuadBase = this.bodyQuads * 4;
+    this.quadTotal = this.ringQuadBase + RING_SEGMENTS;
+
+    const quads = this.quadTotal;
     const positions = new Float32Array(quads * 4 * 3);
     const uvs = new Float32Array(quads * 4 * 2);
+    const colors = new Float32Array(quads * 4 * 3);
     const indices = new Uint16Array(quads * 6);
     for (let i = 0; i < quads; i++) {
       const v = i * 4;
@@ -327,16 +475,37 @@ export class SpriteBatch {
       indices[o + 3] = v + 2;
       indices[o + 4] = v + 1;
       indices[o + 5] = v + 3;
+      // Bodies use their atlas cell; overlays sample the flat white cell. Both are
+      // UVs on the same grid, so no second texture and no second material.
+      for (let k = 0; k < 4; k++) {
+        const c = (v + k) * 3;
+        colors[c] = 1;
+        colors[c + 1] = 1;
+        colors[c + 2] = 1;
+      }
+    }
+    const solidU = (this.atlas.solid.column + 0.5) / ATLAS_COLUMNS;
+    const solidV = 1 - (this.atlas.solid.row + 0.5) / ATLAS_ROWS;
+    for (let i = this.barQuadBase; i < quads; i++) {
+      for (let k = 0; k < 4; k++) {
+        const q = (i * 4 + k) * 2;
+        uvs[q] = solidU;
+        uvs[q + 1] = solidV;
+      }
     }
 
     this.indexGeometry = new THREE.BufferGeometry();
     this.indexGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
     this.indexGeometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2).setUsage(THREE.DynamicDrawUsage));
+    this.indexGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
     this.indexGeometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    this.indexGeometry.setDrawRange(0, 0);
+    this.indexGeometry.setDrawRange(0, quads * 6);
 
     this.material = new THREE.MeshBasicMaterial({
       map: this.atlas.texture,
+      // White bodies, ochre/brick bars: the bar colour is per-vertex, so the whole
+      // crowd (bodies and fuses) is still one draw and one texture.
+      vertexColors: true,
       alphaTest: 0.5,
       transparent: false,
       depthWrite: true,
@@ -387,12 +556,24 @@ export class SpriteBatch {
     this.shadowMesh.name = 'customer-sprite-shadows';
     this.shadowMesh.frustumCulled = false;
     this.shadowMesh.renderOrder = 1;
-    this.group.add(this.shadowMesh);
+    // In overlay mode the rigs cast their own contact shadows; a second ellipse
+    // under every customer would read as a double shadow.
+    if (!this.overlaysOnly) this.group.add(this.shadowMesh);
   }
 
   /** Quads currently drawn. One per customer, including ones walking out. */
   public get quadCount(): number {
     return this.slots.length;
+  }
+
+  /** Bar, pointer and ring quads that share the same mesh and draw call. */
+  public get overlayQuadCount(): number {
+    return this.quadTotal - this.bodyQuads;
+  }
+
+  /** Indices in the single body draw: bodies + overlays + ring. */
+  public get indexCount(): number {
+    return this.quadTotal * 6;
   }
 
   /** One sprite mesh plus one shadow mesh — the crowd's whole draw cost. */
@@ -404,17 +585,36 @@ export class SpriteBatch {
     this.atlas.preload(look);
   }
 
-  /** Add, drop and re-cell from the live queue. Idempotent. */
+  /** Add, drop and re-cell from the live queue. Idempotent, allocation-free. */
   public sync(customers: readonly ArcadeCustomer[]): void {
-    const live = new Set(customers);
     for (let i = this.slots.length - 1; i >= 0; i--) {
-      if (!live.has(this.slots[i].customer)) this.slots.splice(i, 1);
+      const slot = this.slots[i];
+      let live = false;
+      for (let j = 0; j < customers.length; j++) {
+        if (customers[j] === slot.customer) {
+          live = true;
+          break;
+        }
+      }
+      if (!live) this.slots.splice(i, 1);
     }
-    const present = new Set(this.slots.map((slot) => slot.customer));
-    for (const customer of customers) {
-      if (present.has(customer)) continue;
+
+    for (let c = 0; c < customers.length; c++) {
       if (this.slots.length >= this.capacity) break;
-      const cell = this.atlas.register(lookKey(customer.look), customer.look);
+      const customer = customers[c];
+      let present = false;
+      for (let i = 0; i < this.slots.length; i++) {
+        if (this.slots[i].customer === customer) {
+          present = true;
+          break;
+        }
+      }
+      if (present) continue;
+      // Overlay mode has no bodies to paint, and rasterising 31 cells of SVG it
+      // will never sample is wasted startup time.
+      const cell = this.overlaysOnly
+        ? this.atlas.solid
+        : this.atlas.register(lookKey(customer.look), customer.look);
       this.slots.push({ customer, cell });
     }
   }
@@ -428,21 +628,27 @@ export class SpriteBatch {
    * perspective camera projects to the same pixels as a 3D figure of height H, so
    * distance scaling is the projection's, not an approximation.
    */
-  public update(camera: THREE.Camera): void {
+  public update(camera: THREE.Camera, time = 0): void {
     const count = this.slots.length;
-    this.mesh.geometry.setDrawRange(0, count * 6);
-    this.shadowMesh.geometry.setDrawRange(0, count * 6);
-    if (count === 0) return;
 
     camera.updateMatrixWorld();
     camera.matrixWorld.extractBasis(right, up, back);
 
-    const position = this.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const uv = this.mesh.geometry.getAttribute('uv') as THREE.BufferAttribute;
-    const shadowPosition = this.shadowMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const geometry = this.mesh.geometry;
+    const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const uv = geometry.getAttribute('uv') as THREE.BufferAttribute;
+    const color = geometry.getAttribute('color') as THREE.BufferAttribute;
     const positions = position.array as Float32Array;
     const uvs = uv.array as Float32Array;
+    const colors = color.array as Float32Array;
+
+    const shadowPosition = this.shadowMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const shadowPositions = shadowPosition.array as Float32Array;
+
+    // Everything below is written into arrays that already exist: no Vector3, no
+    // object and no closure per customer per frame.
+    let serving: ArcadeCustomer | null = null;
+    let nextCustomer: ArcadeCustomer | null = null;
 
     for (let i = 0; i < count; i++) {
       const { customer, cell } = this.slots[i];
@@ -450,67 +656,186 @@ export class SpriteBatch {
       const halfWidth = height * (ATLAS_CELL_W / ATLAS_CELL_H) * 0.5;
       const feetPad = height * ((ART_BOX_H - ART_FEET_Y) / ART_BOX_H);
 
+      if (customer.state === 'serving' && customer.slotIndex === 0) serving = customer;
+      if (customer.state !== 'leaving' && customer.slotIndex === 1) nextCustomer = customer;
+
+      // Walk-out telegraph: over the last 1.2 s the flat cut-out turns its
+      // shoulder (foreshortens) and taps a foot (lifts a few centimetres), so a
+      // player watching the queue sees the decision before the sim takes them.
+      const fuse = customer.walkOutSoon ? customer.walkOutProgress : 0;
+      const turn = 1 - 0.55 * fuse;
+      const tap = fuse > 0 ? Math.abs(Math.sin(time * 13)) * 0.04 * fuse : 0;
+
       // Walk sway: the rig body leans in the view plane, feet stay planted.
       const lean = customer.rig.body.rotation.z;
-      upAxis.copy(up).multiplyScalar(Math.cos(lean)).addScaledVector(right, Math.sin(lean));
+      const cos = Math.cos(lean);
+      const sin = Math.sin(lean);
+      upAxis.set(
+        up.x * cos + right.x * sin,
+        up.y * cos + right.y * sin,
+        up.z * cos + right.z * sin,
+      );
 
-      bottom.copy(customer.mesh.position).addScaledVector(upAxis, -feetPad);
-      bl.copy(bottom).addScaledVector(right, -halfWidth);
-      br.copy(bottom).addScaledVector(right, halfWidth);
-      tl.copy(bl).addScaledVector(upAxis, height);
-      tr.copy(br).addScaledVector(upAxis, height);
+      const at = customer.mesh.position;
+      if (!this.overlaysOnly) {
+        bottom.copy(at).addScaledVector(upAxis, -feetPad + tap);
+        const w = halfWidth * turn;
+        bl.copy(bottom).addScaledVector(right, -w);
+        br.copy(bottom).addScaledVector(right, w);
+        tl.copy(bl).addScaledVector(upAxis, height);
+        tr.copy(br).addScaledVector(upAxis, height);
+        writeQuad(positions, i, bl, br, tl, tr);
 
-      const p = i * 12;
-      positions[p] = bl.x;
-      positions[p + 1] = bl.y;
-      positions[p + 2] = bl.z;
-      positions[p + 3] = br.x;
-      positions[p + 4] = br.y;
-      positions[p + 5] = br.z;
-      positions[p + 6] = tl.x;
-      positions[p + 7] = tl.y;
-      positions[p + 8] = tl.z;
-      positions[p + 9] = tr.x;
-      positions[p + 10] = tr.y;
-      positions[p + 11] = tr.z;
+        const u0 = cell.column / ATLAS_COLUMNS;
+        const u1 = (cell.column + 1) / ATLAS_COLUMNS;
+        const v0 = 1 - (cell.row + 1) / ATLAS_ROWS;
+        const v1 = 1 - cell.row / ATLAS_ROWS;
+        const flipped = Math.abs(customer.mesh.rotation.y) > Math.PI / 2;
+        const q = i * 8;
+        uvs[q] = flipped ? u1 : u0;
+        uvs[q + 1] = v0;
+        uvs[q + 2] = flipped ? u0 : u1;
+        uvs[q + 3] = v0;
+        uvs[q + 4] = flipped ? u1 : u0;
+        uvs[q + 5] = v1;
+        uvs[q + 6] = flipped ? u0 : u1;
+        uvs[q + 7] = v1;
+      } else {
+        // Rigs own the bodies here; collapse the body quad but keep the overlays.
+        hideQuad(positions, i);
+      }
 
-      const bounds = this.atlas.uv(cell);
-      const flipped = Math.abs(customer.mesh.rotation.y) > Math.PI / 2;
-      const u0 = flipped ? bounds.u1 : bounds.u0;
-      const u1 = flipped ? bounds.u0 : bounds.u1;
-      const q = i * 8;
-      uvs[q] = u0;
-      uvs[q + 1] = bounds.v0;
-      uvs[q + 2] = u1;
-      uvs[q + 3] = bounds.v0;
-      uvs[q + 4] = u0;
-      uvs[q + 5] = bounds.v1;
-      uvs[q + 6] = u1;
-      uvs[q + 7] = bounds.v1;
+      // Patience: a thin bar just above the hair. Track and fill are two quads in
+      // this same geometry, white atlas cell, colour per vertex — no second draw,
+      // no DOM, and it cannot fall out of sync with the sim's fuse.
+      const track = i * 2 + this.barQuadBase;
+      const fill = track + 1;
+      if (customer.patienceMax > 0 && customer.state !== 'leaving') {
+        const ratio = customer.patienceRatio;
+        const barW = height * 0.42;
+        const trackH = height * 0.042;
+        // A hand's width above the hair, so it never reads as a hairline.
+        bottom.copy(at).addScaledVector(upAxis, height + 0.2);
+        writeBar(positions, track, bottom, upAxis, right, barW, 0, barW, trackH);
+        setQuadColor(colors, track, BAR_TRACK[0], BAR_TRACK[1], BAR_TRACK[2]);
+
+        const inset = trackH * 0.18;
+        const inner = barW - inset * 2;
+        const filled = inner * Math.max(0.012, ratio);
+        // Nudge the fill toward the camera: both quads are coplanar, and at 60 px
+        // a z-fight resolves as a dark bar with no colour on it.
+        barBase.copy(bottom).addScaledVector(back, 0.02);
+        writeBar(
+          positions,
+          fill,
+          barBase,
+          upAxis,
+          right,
+          barW,
+          inset,
+          filled,
+          trackH - inset * 2,
+        );
+        // Calm ochre until the last 30%, then a ramp to brick. Brick is the same
+        // red the store already uses for a lost sale, so the meaning is learned.
+        const heat = ratio < 0.3 ? Math.min(1, (0.3 - ratio) / 0.3) : 0;
+        setQuadColor(
+          colors,
+          fill,
+          CALM_OCHRE[0] + (WARNING_BRICK[0] - CALM_OCHRE[0]) * heat,
+          CALM_OCHRE[1] + (WARNING_BRICK[1] - CALM_OCHRE[1]) * heat,
+          CALM_OCHRE[2] + (WARNING_BRICK[2] - CALM_OCHRE[2]) * heat,
+        );
+      } else {
+        hideQuad(positions, track);
+        hideQuad(positions, fill);
+      }
 
       // Contact shadow: the same 0.48 m disc the rig used, softened by the walk bob.
-      const bob = customer.rig.body.position.y;
-      const radius = 0.48 * Math.max(0.7, 1 - bob * 0.25);
-      const s = i * 12;
-      const x = customer.mesh.position.x;
-      const z = customer.mesh.position.z;
-      const y = 0.006;
-      shadowPositions[s] = x - radius;
-      shadowPositions[s + 1] = y;
-      shadowPositions[s + 2] = z - radius;
-      shadowPositions[s + 3] = x + radius;
-      shadowPositions[s + 4] = y;
-      shadowPositions[s + 5] = z - radius;
-      shadowPositions[s + 6] = x - radius;
-      shadowPositions[s + 7] = y;
-      shadowPositions[s + 8] = z + radius;
-      shadowPositions[s + 9] = x + radius;
-      shadowPositions[s + 10] = y;
-      shadowPositions[s + 11] = z + radius;
+      // Skipped in overlay mode — the rigs already drop their own.
+      if (!this.overlaysOnly) {
+        const bob = customer.rig.body.position.y;
+        const radius = 0.48 * Math.max(0.7, 1 - bob * 0.25);
+        const s = i * 12;
+        const x = at.x;
+        const z = at.z;
+        const y = 0.006;
+        shadowPositions[s] = x - radius;
+        shadowPositions[s + 1] = y;
+        shadowPositions[s + 2] = z - radius;
+        shadowPositions[s + 3] = x + radius;
+        shadowPositions[s + 4] = y;
+        shadowPositions[s + 5] = z - radius;
+        shadowPositions[s + 6] = x - radius;
+        shadowPositions[s + 7] = y;
+        shadowPositions[s + 8] = z + radius;
+        shadowPositions[s + 9] = x + radius;
+        shadowPositions[s + 10] = y;
+        shadowPositions[s + 11] = z + radius;
+      }
+    }
+
+    for (let i = count; i < this.capacity; i++) {
+      hideQuad(positions, i);
+      hideQuad(positions, i * 2 + this.barQuadBase);
+      hideQuad(positions, i * 2 + this.barQuadBase + 1);
+      hideQuad(positions, i + this.pointerQuadBase);
+    }
+
+    // "You are next": one ochre pointer bobbing over the first customer behind the
+    // counter. The queue is ordered in depth, but at 390 px the order alone is not
+    // enough — this names the person the clerk will take.
+    for (let i = 0; i < count; i++) {
+      const quad = i + this.pointerQuadBase;
+      const customer = this.slots[i].customer;
+      if (customer !== nextCustomer) {
+        hideQuad(positions, quad);
+        continue;
+      }
+      const height = SPRITE_WORLD_HEIGHT * customer.look.height;
+      const bob = Math.sin(time * 3.4) * height * 0.006;
+      const at = customer.mesh.position;
+      bottom
+        .copy(at)
+        .addScaledVector(upAxis, height + 0.2 + height * 0.042 + height * 0.075 + bob)
+        .addScaledVector(back, 0.02);
+      const half = height * 0.035;
+      bl.copy(bottom).addScaledVector(right, -half);
+      br.copy(bottom).addScaledVector(right, half);
+      tl.copy(bottom).addScaledVector(upAxis, -height * 0.05);
+      writeQuad(positions, quad, bl, br, tl, tl);
+      setQuadColor(colors, quad, POINTER_OCHRE[0], POINTER_OCHRE[1], POINTER_OCHRE[2]);
+    }
+
+    // Serving ring: an ochre hoop on the floor under the person being served.
+    // Twelve quads, drawn only while someone is actually at the counter.
+    const ringY = 0.02;
+    for (let k = 0; k < RING_SEGMENTS; k++) {
+      const quad = this.ringQuadBase + k;
+      if (!serving) {
+        hideQuad(positions, quad);
+        continue;
+      }
+      const step = (Math.PI * 2) / RING_SEGMENTS;
+      const a0 = k * step;
+      const a1 = a0 + step;
+      const radius = 0.8;
+      const thick = 0.085;
+      const inner = radius - thick * 0.5;
+      const outer = radius + thick * 0.5;
+      const cx = serving.mesh.position.x;
+      const cz = serving.mesh.position.z;
+      bl.set(cx + Math.cos(a0) * inner, ringY, cz + Math.sin(a0) * inner);
+      br.set(cx + Math.cos(a0) * outer, ringY, cz + Math.sin(a0) * outer);
+      tl.set(cx + Math.cos(a1) * inner, ringY, cz + Math.sin(a1) * inner);
+      tr.set(cx + Math.cos(a1) * outer, ringY, cz + Math.sin(a1) * outer);
+      writeQuad(positions, quad, bl, br, tl, tr);
+      setQuadColor(colors, quad, RING_OCHRE[0], RING_OCHRE[1], RING_OCHRE[2]);
     }
 
     position.needsUpdate = true;
     uv.needsUpdate = true;
+    color.needsUpdate = true;
     shadowPosition.needsUpdate = true;
   }
 

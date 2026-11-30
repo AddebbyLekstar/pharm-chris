@@ -190,13 +190,31 @@ function shoulderBag(accent: number): string {
 }
 
 /** Torso + hips, per outfit family. All coordinates sit inside the 64 x 128 box. */
-function torsoPaths(outfit: CharacterLook['outfit'], top: number, bottom: number): string {
+function torsoPaths(
+  outfit: CharacterLook['outfit'],
+  top: number,
+  bottom: number,
+  accent: number,
+): string {
   const topFill = hex(top);
   const shadowFill = shade(top, 0.16);
   const bottomFill = hex(bottom);
   const bottomShadow = shade(bottom, 0.16);
 
   switch (outfit) {
+    case 'shirt':
+      // Office shirt: collar, placket and tie. The tie is the one dark vertical in
+      // an otherwise light torso, which is what a runner reads as at 50 px.
+      return `
+        <path d="M19 46 h26 c3 0 4 2 4 4 l1 32 c0 2 -2 4 -4 4 h-26 c-2 0 -4 -2 -4 -4 l1 -32 c0 -2 1 -4 4 -4 z" fill="${topFill}" stroke="${INK}" stroke-width="1.3"/>
+        <path d="M32 46 h13 c3 0 4 2 4 4 l1 32 c0 2 -2 4 -4 4 h-14 z" fill="${shadowFill}"/>
+        <path d="M32 50 v33" stroke="${shade(top, 0.34)}" stroke-width="1"/>
+        <path d="M25.6 46 l6.4 7.4 l6.4 -7.4" fill="none" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>
+        <path d="M25.6 46 l5.2 2.4 l-1.6 3.6 l-4.4 -4 z" fill="${lighten(top, 0.28)}" stroke="${INK}" stroke-width="0.8"/>
+        <path d="M38.4 46 l-5.2 2.4 l1.6 3.6 l4.4 -4 z" fill="${lighten(top, 0.28)}" stroke="${INK}" stroke-width="0.8"/>
+        <path d="M32 53.6 l-2.5 2.6 l2.5 16.4 l2.5 -16.4 z" fill="${hex(0x2b3444)}" stroke="${INK}" stroke-width="0.8" stroke-linejoin="round"/>
+        <path d="M39.6 60 h6.4 v6.4 h-6.4 z" fill="none" stroke="${shade(top, 0.34)}" stroke-width="1"/>
+        <path d="M40.4 60.8 h4.8" stroke="${hex(accent)}" stroke-width="1.1"/>`;
     case 'agbada':
       return `
         <path d="M18 46 h28 c3 0 5 2 5 5 l6 62 c0 3 -2 5 -5 5 h-40 c-3 0 -5 -2 -5 -5 l6 -62 c0 -3 2 -5 5 -5 z" fill="${topFill}" stroke="${INK}" stroke-width="1.4"/>
@@ -290,6 +308,130 @@ function arms(
     <path d="M49 78 l0 14 l2 0 l0 -14 z" fill="${lowerDark}" opacity="0.7"/>`;
 }
 
+/**
+ * What the archetype carries, drawn.
+ *
+ * All of it is inside the 64 x 128 authoring box, so it survives the atlas cell
+ * unchanged and costs the batch nothing: these are paths in the same SVG the body
+ * already rasterises once per look.
+ */
+
+/** A student's backpack, slung on one shoulder so the block clears the torso. */
+function backpack(look: CharacterLook): string {
+  // A light canvas block: at 40 px it has to sit against the shirt, not merge with
+  // the hair behind it.
+  const cloth = mix(look.accent, 0xf6f1e6, 0.3);
+  const band = shade(cloth, 0.34);
+  return `
+    <g data-part="backpack">
+      <path d="M5 57 q0 -10 10 -10 h10 q9 0 9 9 v26 q0 9 -9 9 h-10 q-10 0 -10 -10 z" fill="${hex(cloth)}" stroke="${INK}" stroke-width="1.5"/>
+      <path d="M13 47 q7 -6 14 0" fill="none" stroke="${INK}" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M6 68 h27" stroke="${band}" stroke-width="2.8"/>
+      <path d="M8 81 h23" stroke="${band}" stroke-width="1.8" opacity="0.8"/>
+      <path d="M28 60 v26" stroke="${band}" stroke-width="1.2" opacity="0.7"/>
+      <rect x="10" y="71" width="8" height="5" rx="1" fill="${band}" opacity="0.85"/>
+    </g>`;
+}
+
+/** The sling strap, over the far shoulder and across the chest. */
+function backpackStraps(look: CharacterLook): string {
+  const band = shade(look.accent, 0.34);
+  return `
+    <g data-part="backpack-straps">
+      <path d="M42 47 q-7 8 -16 13" fill="none" stroke="${band}" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M42 47 q-7 8 -16 13" fill="none" stroke="${INK}" stroke-width="0.9" stroke-linecap="round" opacity="0.5"/>
+    </g>`;
+}
+
+/** A manila folder, held across the chest at a slight angle. */
+function folderProp(look: CharacterLook): string {
+  const paper = hex(0xe8dcc4);
+  return `
+    <g data-part="folder" transform="rotate(-12 48 76)">
+      <rect x="36" y="65" width="27" height="19" rx="1.4" fill="${hex(0xc9a25e)}" stroke="${INK}" stroke-width="1.4"/>
+      <rect x="57" y="62.2" width="7" height="3.2" rx="1" fill="${hex(0xc9a25e)}" stroke="${INK}" stroke-width="1"/>
+      <path d="M36 70 h27" stroke="${shade(0xc9a25e, 0.32)}" stroke-width="1.2"/>
+      <path d="M40 74 h17 M40 77.6 h13" stroke="${paper}" stroke-width="1.8" opacity="0.9"/>
+    </g>
+    <ellipse cx="37.5" cy="84.5" rx="3.4" ry="3.2" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="1"/>`;
+}
+
+/** A phone in a raised hand, screen lit: the waiting-student tell. */
+function phoneProp(look: CharacterLook): string {
+  return `
+    <g data-part="phone">
+      <path d="M50 82 q-1 -5 -4 -8" fill="none" stroke="${hex(look.skin)}" stroke-width="3.6" stroke-linecap="round"/>
+      <rect x="36" y="51.5" width="11" height="17.5" rx="1.8" fill="${INK}" stroke="${INK}" stroke-width="0.9"/>
+      <rect x="37.4" y="53.2" width="8.2" height="13.6" rx="0.8" fill="${hex(0xbfe6f2)}" stroke="${WHITE}" stroke-width="0.5"/>
+      <path d="M38.6 56 h5.8 M38.6 58.6 h4.4 M38.6 61.2 h5.2" stroke="${WHITE}" stroke-width="0.9" opacity="0.85"/>
+      <ellipse cx="41.5" cy="72.5" rx="3.6" ry="3.5" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="0.9"/>
+    </g>`;
+}
+
+/** The aunty's handbag, hanging from the hand below the hip. */
+function handbagProp(look: CharacterLook): string {
+  const leather = look.accent;
+  return `
+    <g data-part="handbag">
+      <path d="M52 91 q1 4 0 6" fill="none" stroke="${shade(leather, 0.35)}" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M41.5 91.5 h17 q2.8 0 2.8 2.8 v13 q0 2.8 -2.8 2.8 h-17 q-2.8 0 -2.8 -2.8 v-13 q0 -2.8 2.8 -2.8 z" fill="${hex(leather)}" stroke="${INK}" stroke-width="1.4"/>
+      <path d="M45.5 91.5 v-4.2 q0 -5 4.9 -5 q4.9 0 4.9 5 v4.2" fill="none" stroke="${INK}" stroke-width="1.3"/>
+      <path d="M47.6 98.6 h5.8 v3.6 h-5.8 z" fill="${hex(0xd8c9a8)}" stroke="${INK}" stroke-width="0.8"/>
+      <path d="M42 105.4 h16.5" stroke="${shade(leather, 0.32)}" stroke-width="1.1" opacity="0.85"/>
+    </g>`;
+}
+
+/**
+ * A child at the mother's hem.
+ *
+ * 40 authoring units tall — a little over half her height — with the same ink
+ * outline and two-tone shading as the adults, so they read as part of the same
+ * drawing rather than as decals. `x` is the centre of the child's head; the figure
+ * stands on the same y = 124 floor line.
+ */
+function childFigure(
+  x: number,
+  look: CharacterLook,
+  dress: number,
+  opts: { flip: boolean; scale: number; light?: number },
+): string {
+  const skin = hex(look.skin);
+  const cloth = opts.light ? lighten(dress, opts.light) : hex(dress);
+  const clothDark = shade(dress, 0.18);
+  const hair = hex(look.hairColor);
+  const dir = opts.flip ? -1 : 1;
+  const s = opts.scale;
+  const at = (n: number): string => num(x + n * dir * s);
+  const y = (n: number): string => num(124 - (124 - n) * s);
+  return `
+    <g data-part="child" data-side="${opts.flip ? 'right' : 'left'}">
+      <path d="M${at(-3.6)} ${y(112)} h3.2 v12 h-3.2 z" fill="${hex(0x2a2320)}" stroke="${INK}" stroke-width="1"/>
+      <path d="M${at(0.4)} ${y(112)} h3.2 v12 h-3.2 z" fill="${hex(0x2a2320)}" stroke="${INK}" stroke-width="1"/>
+      <path d="M${at(-6.4)} ${y(94)} q0 -3.4 3.4 -3.4 h6 q3.4 0 3.4 3.4 l1.6 19 h-16 z" fill="${cloth}" stroke="${INK}" stroke-width="1.1"/>
+      <path d="M${at(0)} ${y(91)} h4 q3 0 3.2 3 l1.4 19 h-8.6 z" fill="${clothDark}" opacity="0.75"/>
+      <path d="M${at(-7.6)} ${y(98)} q-1 6 0 10" fill="none" stroke="${skin}" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M${at(7.6)} ${y(98)} q1 6 0 10" fill="none" stroke="${skin}" stroke-width="2.8" stroke-linecap="round"/>
+      <circle cx="${at(0)}" cy="${y(82)}" r="${num(6.5 * s)}" fill="${skin}" stroke="${INK}" stroke-width="1.1"/>
+      <path d="M${at(-6.4)} ${y(81)} q2 -7 6.4 -7 q4.4 0 6.4 7 q-6.4 -2.8 -12.8 0 z" fill="${hair}" stroke="${INK}" stroke-width="0.9"/>
+      <circle cx="${at(-2.4)}" cy="${y(82.4)}" r="0.9" fill="${INK}"/>
+      <circle cx="${at(2.4)}" cy="${y(82.4)}" r="0.9" fill="${INK}"/>
+      <path d="M${at(-1.9)} ${y(86)} q1.9 1.5 3.8 0" fill="none" stroke="${INK}" stroke-width="0.9" stroke-linecap="round"/>
+    </g>`;
+}
+
+/**
+ * The two children, both in front of the mother's skirt so they cannot disappear
+ * behind it, and in a lighter cloth than hers so they separate at 40 px.
+ */
+function children(look: CharacterLook, motherBottom: number): { front: string } {
+  const count = look.children ?? 0;
+  if (count <= 0) return { front: '' };
+  const first = childFigure(8.4, look, motherBottom, { flip: false, scale: 1, light: 0.3 });
+  const second =
+    count >= 2 ? childFigure(55.6, look, look.accent, { flip: true, scale: 0.94 }) : '';
+  return { front: `${first}${second}` };
+}
+
 function head(look: CharacterLook): string {
   const skin = hex(look.skin);
   const skinDark = shade(look.skin, 0.16);
@@ -345,7 +487,13 @@ function head(look: CharacterLook): string {
 
   const lensW = Math.min(7.4, eyeGap - 2.2);
   const glasses = look.glasses
-    ? `<g data-part="glasses">
+    ? look.shades
+      ? `<g data-part="glasses" data-lens="shade">
+        <rect x="${num(leftEye - lensW / 2 - 0.8)}" y="${num(eyeY - 3.4)}" width="${num(eyeGap + lensW + 1.6)}" height="7.4" rx="2.6" fill="${INK}" fill-opacity="0.94" stroke="${INK}" stroke-width="1.2"/>
+        <path d="M${num(leftEye - lensW * 0.2)} ${num(eyeY - 1.4)} h${num(lensW * 0.7)} M${num(rightEye - lensW * 0.2)} ${num(eyeY - 1.4)} h${num(lensW * 0.7)}" stroke="${WHITE}" stroke-width="0.9" opacity="0.4" stroke-linecap="round"/>
+        <path d="M${num(leftEye - lensW / 2 - 0.8)} ${num(eyeY - 1)} h-3.4 M${num(rightEye + lensW / 2 + 0.8)} ${num(eyeY - 1)} h3.4" stroke="${INK}" stroke-width="1.5"/>
+      </g>`
+      : `<g data-part="glasses" data-lens="clear">
         <rect x="${num(leftEye - lensW / 2)}" y="${num(eyeY - 3)}" width="${num(lensW)}" height="6" rx="1.6" fill="${WHITE}" fill-opacity="0.12" stroke="${INK}" stroke-width="1.5"/>
         <rect x="${num(rightEye - lensW / 2)}" y="${num(eyeY - 3)}" width="${num(lensW)}" height="6" rx="1.6" fill="${WHITE}" fill-opacity="0.12" stroke="${INK}" stroke-width="1.5"/>
         <path d="M${num(leftEye + lensW / 2)} ${num(eyeY - 0.4)} h${num(eyeGap - lensW)}" stroke="${INK}" stroke-width="1.2"/>
@@ -381,13 +529,20 @@ function head(look: CharacterLook): string {
   let hairShape = '';
   switch (look.headpiece ?? look.hair) {
     case 'gele':
-    case 'headwrap':
-      // The crown was authored with its peak 4 units above the top of the box, which
-      // the tallest build then pushed off screen. A flatter dome keeps the wrap's
-      // width without needing a transform the bounds check cannot see.
+      // The aunty's crown: taller than the skull, wider at the folds, with the
+      // layered wrap lines that separate it from a plain head tie at 50 px.
       hairShape = `
-        <path d="M17 20 c-2 -7 5 -12 15 -12 c10 0 17 5 15 12 c-1 5 -6 3 -15 3 c-9 0 -14 2 -15 -3 z" fill="${accent}" stroke="${INK}" stroke-width="1.4"/>
-        <path d="M20 13 c6 -4 18 -4 24 0" fill="none" stroke="${shade(look.accent, 0.25)}" stroke-width="1.6"/>`;
+        <path d="M14 24 c-3 -9 5 -17 18 -17 c13 0 21 8 18 17 c-1 5 -4 4 -8 4 c-3 0 -5 -3 -10 -3 c-5 0 -7 3 -10 3 c-4 0 -7 1 -8 -4 z" fill="${accent}" stroke="${INK}" stroke-width="1.4"/>
+        <path d="M18 12 c8 -6 20 -6 28 0" fill="none" stroke="${shade(look.accent, 0.3)}" stroke-width="1.7"/>
+        <path d="M21 20 c7 2 15 2 22 0" fill="none" stroke="${shade(look.accent, 0.38)}" stroke-width="1.2" opacity="0.85"/>
+        <path d="M28 8 q4 4 8 0" fill="none" stroke="${lighten(look.accent, 0.3)}" stroke-width="1.1" opacity="0.8"/>`;
+      break;
+    case 'headwrap':
+      // The mama's tie: lower and softer than a gele, knotted on her left.
+      hairShape = `
+        <path d="M16 23 c-1 -8 6 -14 16 -14 c10 0 17 6 16 14 c-1 4 -5 3 -8 2 c-3 -1 -5 -2 -8 -2 c-3 0 -5 1 -8 2 c-3 1 -7 2 -8 -2 z" fill="${accent}" stroke="${INK}" stroke-width="1.4"/>
+        <path d="M17 14 c3 -5 9 -7 15 -7" fill="none" stroke="${shade(look.accent, 0.3)}" stroke-width="1.4" opacity="0.9"/>
+        <path d="M12 20 q-3 4 -1 7 q3 1 4 -2 q-1 -3 0 -5 z" fill="${shade(look.accent, 0.15)}" stroke="${INK}" stroke-width="1"/>`;
       break;
     case 'helmet':
       hairShape = `
@@ -467,23 +622,46 @@ export function characterSprite(look: CharacterLook, options: SpriteOptions = {}
     : `<ellipse cx="32" cy="123.4" rx="19" ry="4.2" fill="#000" opacity="0.16"/>`;
 
   const tilt = look.posture.headTilt;
-  const headMarkup = tilt
-    ? `<g transform="rotate(${num(tilt)} 32 46)">${head(look)}</g>`
-    : head(look);
+  const forward = look.posture.lean ?? 0;
+  // Forward lean lifts the head and shoulders toward the counter. The neck is
+  // covered by the collar, so a 3-5 unit rise reads as leaning in, not as a gap.
+  const headMarkup = `${
+    forward ? `<g transform="translate(0 ${num(-forward * 0.55)})">` : ''
+  }${
+    tilt ? `<g transform="rotate(${num(tilt)} 32 46)">${head(look)}</g>` : head(look)
+  }${forward ? '</g>' : ''}`;
+
+  const kids = children(look, look.bottom);
 
   // Posture: the upper body leans from the hem, not the hips, so the shoulder line
   // tilts while the legs and shoes stay planted on y = 124.
   const lean = look.posture.shoulderTilt;
   const upper = `
-    ${torsoPaths(look.outfit, look.top, look.bottom)}
+    ${torsoPaths(look.outfit, look.top, look.bottom, look.accent)}
     ${look.bag ? shoulderBag(look.accent) : ''}
     ${arms(look.outfit, look.top, look.skin, look.posture.armOut)}
+    ${look.carry === 'backpack' ? backpack(look) : ''}
+    ${look.carry === 'backpack' ? backpackStraps(look) : ''}
+    ${look.carry === 'folder' ? folderProp(look) : ''}
+    ${look.phone ? phoneProp(look) : ''}
+    ${look.carry === 'handbag' ? handbagProp(look) : ''}
     ${headMarkup}
   `;
 
+  // The runner leans from the hips: a few degrees of body plus the lifted head is
+  // enough to read as "in a hurry" without changing where the feet stand.
   const body = `
     ${legs(look.outfit, look.bottom)}
-    ${lean ? `<g transform="rotate(${num(lean)} 32 112)">${upper}</g>` : upper}
+    ${
+      lean
+        ? `<g transform="rotate(${num(lean)} 32 112)">${
+            forward ? `<g transform="rotate(${num(forward * 0.55)} 32 112)">${upper}</g>` : upper
+          }</g>`
+        : forward
+          ? `<g transform="rotate(${num(forward * 0.55)} 32 112)">${upper}</g>`
+          : upper
+    }
+    ${kids.front}
   `;
 
   // Foreshorten for a camera 43 degrees above the floor, and let the look's build

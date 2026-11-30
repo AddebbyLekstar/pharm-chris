@@ -1,4 +1,4 @@
-import type { Customer } from '../../../sim/types';
+import type { Customer, CustomerArchetypeId } from '../../../sim/types';
 
 /**
  * Who walks into the shop.
@@ -13,7 +13,7 @@ import type { Customer } from '../../../sim/types';
  * variety can be asserted in a test instead of eyeballed in a screenshot.
  */
 
-export const OUTFITS = ['tunic', 'agbada', 'wrapper', 'tee', 'hoodie', 'kaftan'] as const;
+export const OUTFITS = ['tunic', 'agbada', 'wrapper', 'tee', 'hoodie', 'kaftan', 'shirt'] as const;
 export type OutfitFamily = (typeof OUTFITS)[number];
 
 export const HAIRSTYLES = [
@@ -40,7 +40,7 @@ export const BEARD_STYLES = ['boxed', 'chin', 'goatee'] as const;
 export type BeardStyle = (typeof BEARD_STYLES)[number];
 
 /** Authored headgear that outranks the procedural hairstyle. */
-export const HEADPIECES = ['gele', 'helmet', 'newsboy', 'fula', 'hijab'] as const;
+export const HEADPIECES = ['gele', 'helmet', 'newsboy', 'fula', 'hijab', 'headwrap'] as const;
 export type Headpiece = (typeof HEADPIECES)[number];
 
 /**
@@ -92,7 +92,24 @@ export interface Posture {
   headTilt: number;
   /** Which arm hangs away from the body: -1 left, 1 right, 0 neither. */
   armOut: -1 | 0 | 1;
+  /**
+   * Forward lean, 0..10. The office runner leans in over the counter; everyone else
+   * stands square. Drawn as a lifted head and a small torso rotation, so it costs no
+   * extra geometry and cannot push the feet off the floor.
+   */
+  lean?: number;
 }
+
+/**
+ * What the person is holding or wearing on their back.
+ *
+ * At 40-60 px a prop is a silhouette break, not a detail: a backpack widens the
+ * shoulder line, a manila folder cuts a square notch out of the torso, a handbag
+ * hangs below the hip. Colours can vary per person; the shape is what names the
+ * archetype.
+ */
+export const CARRY_PROPS = ['none', 'backpack', 'folder', 'handbag'] as const;
+export type CarryProp = (typeof CARRY_PROPS)[number];
 
 export interface CharacterLook {
   skin: number;
@@ -115,6 +132,14 @@ export interface CharacterLook {
   glasses: boolean;
   /** Carries a shoulder bag; grounds a silhouette that is otherwise a box. */
   bag: boolean;
+  /** Backpack, folder or handbag. Shape, not colour — set by the archetype. */
+  carry?: CarryProp;
+  /** A phone in the raised hand. */
+  phone?: boolean;
+  /** Children standing at the hem, 0-2. Only the mama walks in with hers. */
+  children?: 0 | 1 | 2;
+  /** Dark lenses instead of clear ones. The aunty wears sunglasses indoors. */
+  shades?: boolean;
   /** Skull, brows, eyes, mouth, cheek and age. Drawn, not just coloured. */
   face: FaceTraits;
   /** Shoulder slope, head tilt and the arm that hangs out. */
@@ -328,12 +353,19 @@ function generatedPosture(id: string, age: Age): Posture {
 }
 
 /** Deterministic look for a customer. Same id, same person, every load. */
-export function customerLook(customer: Pick<Customer, 'id'>): CharacterLook {
+export function customerLook(
+  customer: Pick<Customer, 'id'>,
+  archetype?: CustomerArchetypeId | null,
+): CharacterLook {
   const id = customer.id.toLowerCase();
   for (const entry of AUTHORED) {
-    if (id.includes(entry.match)) return { ...generatedLook(id), ...entry.look };
+    if (id.includes(entry.match)) {
+      const base = { ...generatedLook(id), ...entry.look };
+      return archetype ? archetypeLook(base, archetype, id) : base;
+    }
   }
-  return generatedLook(id);
+  const base = generatedLook(id);
+  return archetype ? archetypeLook(base, archetype, id) : base;
 }
 
 function generatedLook(id: string): CharacterLook {
@@ -367,9 +399,122 @@ function generatedLook(id: string): CharacterLook {
     beardStyle: weighted<BeardStyle>([['boxed', 0.45], ['chin', 0.3], ['goatee', 0.25]], r()),
     glasses: r() < 0.18,
     bag: r() < 0.3,
+    carry: 'none',
+    phone: false,
+    children: 0,
+    shades: false,
     face,
     posture: generatedPosture(id, face.age),
   };
+}
+
+/**
+ * The four archetypes, drawn.
+ *
+ * `CUSTOMER_ARCHETYPES` in the sim decides patience, basket and price stance, but
+ * none of that is visible on the floor: four people who behave differently looked
+ * identical. Each silhouette below keeps the person's own skin and cloth colours
+ * (so a queue is still a crowd, not a uniform) and changes only the things that
+ * survive 40-60 px: proportion, outfit family, headwear and what they carry.
+ *
+ * - student: slim tee, backpack, phone in hand, young face.
+ * - mama: wrapper and head tie, one or two children at her hem.
+ * - runner: buttoned shirt and tie, folder or phone, leaning in.
+ * - aunty: gele, a fuller frame, handbag, sunglasses.
+ */
+export function archetypeLook(
+  base: CharacterLook,
+  archetype: CustomerArchetypeId,
+  id: string,
+): CharacterLook {
+  const r = rng(hashId(`${id}:archetype`));
+  const face = base.face;
+
+  switch (archetype) {
+    case 'student': {
+      return {
+        ...base,
+        outfit: 'tee',
+        hair: pick(['fade', 'lowcut', 'afro', 'braids'], r()),
+        headpiece: null,
+        // Slim, not short: the backpack needs a narrow shoulder line to read against.
+        build: round2(0.84 + r() * 0.04),
+        height: round2(0.98 + r() * 0.05),
+        beard: false,
+        glasses: r() < 0.1,
+        bag: false,
+        carry: 'backpack',
+        phone: true,
+        children: 0,
+        shades: false,
+        face: { ...face, age: 'young', cheek: 'cut', mouth: r() < 0.6 ? 'flat' : 'smile' },
+        posture: { shoulderTilt: round1((r() * 2 - 1) * 1.4), headTilt: round1((r() * 2 - 1) * 3), armOut: 1 },
+      };
+    }
+    case 'mama': {
+      const kids = r() < 0.55 ? 2 : 1;
+      return {
+        ...base,
+        outfit: 'wrapper',
+        hair: 'headwrap',
+        // `headwrap` is the low tied wrap; `gele` is the structured crown the aunty
+        // wears. Both already existed in the vocabulary, they just drew identically.
+        headpiece: 'headwrap',
+        build: round2(1.03 + r() * 0.07),
+        height: round2(0.92 + r() * 0.05),
+        beard: false,
+        glasses: r() < 0.12,
+        bag: false,
+        carry: 'none',
+        phone: false,
+        children: kids as 1 | 2,
+        shades: false,
+        face: { ...face, age: 'elder', cheek: 'soft', mouth: 'full' },
+        posture: { shoulderTilt: round1(1 + r() * 1.6), headTilt: round1(2 + r() * 2), armOut: -1 },
+      };
+    }
+    case 'runner': {
+      const folder = r() < 0.62;
+      return {
+        ...base,
+        outfit: 'shirt',
+        hair: pick(['lowcut', 'fade'], r()),
+        headpiece: null,
+        build: round2(0.93 + r() * 0.04),
+        height: round2(1 + r() * 0.06),
+        beard: false,
+        glasses: r() < 0.16,
+        bag: false,
+        carry: folder ? 'folder' : 'none',
+        phone: !folder,
+        children: 0,
+        shades: false,
+        face: { ...face, age: 'young', cheek: 'cut', mouth: 'flat' },
+        posture: { shoulderTilt: round1(1.6 + r()), headTilt: -2, armOut: -1, lean: round1(6 + r() * 3) },
+      };
+    }
+    case 'aunty':
+    default: {
+      return {
+        ...base,
+        outfit: 'wrapper',
+        hair: 'headwrap',
+        headpiece: 'gele',
+        // The fullest frame in the queue. Width, not height: she is not taller.
+        build: round2(1.16 + r() * 0.06),
+        height: round2(0.93 + r() * 0.04),
+        beard: false,
+        glasses: true,
+        bag: false,
+        carry: 'handbag',
+        phone: false,
+        children: 0,
+        shades: true,
+        face: { ...face, age: 'elder', cheek: 'soft', mouth: 'full', browWeight: 'medium' },
+        posture: { shoulderTilt: round1(1.6 + r() * 1.4), headTilt: round1(1 + r() * 3), armOut: 1 },
+      };
+    }
+  }
 }
 
 /**
