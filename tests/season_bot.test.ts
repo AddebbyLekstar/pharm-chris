@@ -36,13 +36,24 @@ describe('90-day season proof', () => {
     }
   });
 
-  it('a solvent run repays the full 4.2M and keeps a cash buffer', () => {
+  it('a solvent run clears everything it owes and keeps a cash buffer', () => {
     const t = traceFor('STAYED_SOLVENT');
     expect(t.finalDebt).toBe(0);
-    expect(t.debtRepaid).toBe(RUN_CONFIG.startingDebt);
+    // The collector's interest can push the obligation past the 4.2M it opened at.
+    // The claim the proof makes is that a solvent run clears whatever it ended up
+    // owing — not that the number never moves.
+    expect(t.originalDebt).toBeGreaterThanOrEqual(RUN_CONFIG.startingDebt);
+    expect(t.debtRepaid).toBe(t.originalDebt);
     expect(t.finalCash).toBeGreaterThan(0);
     expect(t.customersServed).toBeGreaterThan(2000);
     expect(t.licences).toBeGreaterThanOrEqual(3);
+  });
+
+  it('plays the story spine, so the proof is of the shipped game', () => {
+    const t = traceFor('STAYED_SOLVENT');
+    expect(t.storySeen.length).toBe(7);
+    expect(t.storySeen).toContain('collector_call');
+    expect(t.storySeen).toContain('price_war');
   });
 
   it('fires the Agency raid and books its debt relief', () => {

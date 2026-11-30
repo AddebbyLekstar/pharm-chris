@@ -74,7 +74,9 @@ export class ArcadeApp {
           this.telemetry.track('day_complete', report.day, report.net);
           if (this.run.day === 2) this.telemetry.track('day_2_start', 2);
           if (this.debug) this.hud?.renderDebug();
-          this.hud?.showDayReport(report);
+          // Shutter first, ledger second: the shop closes, then you read why.
+          this.hud?.closeShutter();
+          window.setTimeout(() => this.hud?.showDayReport(report), 720);
           this.persist();
         },
         onSeasonEnded: (report) => {
@@ -100,6 +102,20 @@ export class ArcadeApp {
         onCounterfeit: (crate) => {
           this.hud?.showCounterfeit(crate, (accept) => this.director.resolveCounterfeit(accept));
         },
+        onStory: (beat) => {
+          this.hud?.showStory(beat, (choiceId) => {
+            this.run.ackStory(beat.id, choiceId);
+            this.hud.setStanceUi(this.run.priceStance);
+            this.persist();
+          }, { late: beat.day < this.run.day });
+        },
+        onRush: (seconds, reason) => {
+          this.hud?.showRush(
+            seconds,
+            reason === 'market_day' ? 'market day · +12% all day' : 'the street is coming · +12%'
+          );
+        },
+        onHour: (progress) => this.hud?.setHour(progress),
         onSave: () => this.persist(),
         onOnboarding: (kind) => this.advanceOnboarding(kind),
       },
@@ -194,7 +210,9 @@ export class ArcadeApp {
   private bindKeys(): void {
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape') {
-        this.hud.closeModal();
+        // A story card is not dismissable: closing it without a choice would lose
+        // the beat (and, on the collector card, its ₦150k decision) for good.
+        if (!this.hud.blockingModalOpen) this.hud.closeModal();
         this.hud.toggleDrawer(false);
       }
       if (e.code === 'KeyI' || e.code === 'KeyB') this.hud.toggleDrawer();
@@ -213,7 +231,9 @@ export class ArcadeApp {
           cashOnFloor: this.run.pendingCash.length,
           shelfStock: Object.values(this.run.shelfLevels).reduce((a, b) => a + b, 0),
           playerSpeedLevel: this.run.state.upgrades.speed,
+          rainy: this.director.raining,
         });
+        this.hud.setRain(this.director.raining);
       }
       this.hudRafId = requestAnimationFrame(paint);
     };

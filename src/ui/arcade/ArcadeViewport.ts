@@ -61,6 +61,12 @@ export class ArcadeViewport {
   /** Share of viewport width the room occupied at the last solve (0-1). */
   public roomFill = 0;
   /**
+   * 0..1 rush framing. The camera pushes in a little when the evening rush is
+   * on: the room gets tighter, the shop feels busy, and no HUD change is needed.
+   */
+  public rushBias = 0;
+  private rushBiasSmooth = 0;
+  /**
    * The character's real height, in metres, as measured from his mesh. The solve
    * used to assume a constant; when Chris was scaled 1.35x the assumption went
    * stale and the gate measured 77 px against an 80 px floor.
@@ -355,9 +361,13 @@ export class ArcadeViewport {
     const lerpFactor = Math.min(1, delta * 5);
     this.cameraTarget.lerp(this.clampedTarget, lerpFactor);
 
-    this.desiredCamPos.copy(this.cameraTarget).add(this.targetOffset);
+    // Smoothly follow the rush bias so the framing breathes instead of snapping.
+    this.rushBiasSmooth += (this.rushBias - this.rushBiasSmooth) * Math.min(1, delta * 2.2);
+    const zoom = 1 - 0.055 * this.rushBiasSmooth;
+    this.desiredCamPos.copy(this.cameraTarget).addScaledVector(this.targetOffset, zoom);
     this.camera.position.lerp(this.desiredCamPos, lerpFactor);
-    this.camera.lookAt(this.cameraTarget);
+    // Aim slightly lower when tight in: the counter, not the ceiling.
+    this.camera.lookAt(this.cameraTarget.x, this.cameraTarget.y - 0.12 * this.rushBiasSmooth, this.cameraTarget.z);
   }
 
   public render(): void {

@@ -17,6 +17,8 @@ import { EndgameReport, GameState } from './types';
  *   capacity, staff, floor space -> repeat, with the 90-day debt clock running.
  */
 
+import { STORY_BEATS, StoryBeat } from './story';
+
 export const PRODUCTS: Product[] = rawProducts as Product[];
 export const PRODUCTS_BY_ID = new Map<string, Product>(PRODUCTS.map((p) => [p.id, p]));
 
@@ -257,6 +259,25 @@ export const RUN_CONFIG = {
    */
   patienceWarmupSeconds: 6,
   wageArrearsQuitMorale: 35,
+  /** GreenCross opening: fewer walk-ins, thinner margin. */
+  rivalArrivalPenalty: 1.12,
+  rivalRevenuePenalty: 0.95,
+  /** A fever in the estate: more traffic, and antimalarials in everyone's basket. */
+  feverArrivalBonus: 0.85,
+  feverDemandMultiplier: 3,
+  feverDurationDays: 6,
+  /** The evening rush inside a single day, once the day is past halfway. */
+  rushWindowAtQuotaShare: 0.55,
+  rushWindowDuration: 18,
+  rushWindowSpawnMultiplier: 0.62,
+  rushWindowRevenueBonus: 1.12,
+  /** GreenCross price war. */
+  priceWarRevenueHit: 0.92,
+  priceWarDays: 10,
+  /** Okonkwo's collector. */
+  collectorDemand: 150000,
+  collectorInterest: 80000,
+  ultimatumDebtShare: 0.4,
 } as const;
 
 export interface EmployeeState {
@@ -355,17 +376,39 @@ export interface RunSnapshot {
   onboardingStep: number;
   clues: number;
   counterfeitCrate?: { productId: string; unitCost: number; day: number } | null;
+  /** Which story cards have been read. Beats fire once, ever. */
+  storySeen: string[];
+  /**
+   * Story-driven modifiers, as absolute day numbers so a save cannot resurrect
+   * an expired event: rivalOpen (day it opened), feverUntil, priceWarUntil,
+   * priceWarShield, interestDue (naira), collectorPaid, ultimatum.
+   */
+  storyFlags: Record<string, number>;
+  /**
+   * How the counter prices the day. The street remembers: premium squeezes the
+   * margin upward and patience downward; undercut buys goodwill it cannot bank.
+   */
+  priceStance: PriceStance;
 }
+
+export type PriceStance = 'under' | 'fair' | 'premium';
+
+export const PRICE_STANCE: Record<PriceStance, { label: string; blurb: string; revenue: number; trust: number; patience: number; walkout: number }> = {
+  under: { label: 'UNDERCUT', blurb: '−12% · goodwill up', revenue: 0.88, trust: 1, patience: 1.15, walkout: 0 },
+  fair: { label: 'FAIR', blurb: 'list price', revenue: 1, trust: 0, patience: 1, walkout: 0 },
+  premium: { label: 'PREMIUM', blurb: '+18% · goodwill down', revenue: 1.18, trust: -1, patience: 0.85, walkout: 0.12 },
+};
 
 export type RunEvent =
   | { type: 'cash_dropped'; id: string; amount: number }
   | { type: 'customer_spawned'; customer: QueuedCustomer }
   | { type: 'customer_served'; customer: QueuedCustomer; revenue: number; productId: string }
-  | { type: 'customer_lost'; customer: QueuedCustomer; reason: 'stock' | 'patience' }
+  | { type: 'customer_lost'; customer: QueuedCustomer; reason: 'stock' | 'patience' | 'price' }
   | { type: 'box_loaded'; productId: string; cost: number }
   | { type: 'shelf_stocked'; productId: string; category: ShelfCategory }
   | { type: 'day_ended'; report: DayReport }
   | { type: 'season_ended'; report: EndgameReport }
+  | { type: 'rush_window'; seconds: number; reason: 'quota' | 'market_day' }
   | { type: 'save_due' };
 
 const CUSTOMER_NAMES = [
@@ -386,6 +429,11 @@ export class StoreRun {
   private spawnTimer = 0;
   /** Seconds since the current day opened; resets at every day boundary. */
   private dayClock = 0;
+  /** Seconds (of dayClock) until which the evening rush keeps arrivals coming. */
+  private rushWindowUntil = -1;
+  private rushWindowFired = false;
+  /** Market days are announced once, at open, not once per frame. */
+  private marketDayAnnounced = false;
 
   private constructor(snapshot: RunSnapshot, seed: number) {
     this.s = snapshot;
@@ -452,6 +500,9 @@ export class StoreRun {
       onboardingStep: 0,
       clues: 0,
       counterfeitCrate: null,
+      storySeen: [],
+      storyFlags: {},
+      priceStance: 'fair',
     };
     const run = new StoreRun(snapshot, seed);
     run.recomputeQuota();
@@ -521,7 +572,15 @@ export class StoreRun {
     // walk-ins. At trust 0 arrivals are 1/0.6 = 1.67x slower, which is a real
     // consequence instead of a red number nobody has to respect.
     const pull = RUN_CONFIG.trustSpawnFloor + (1 - RUN_CONFIG.trustSpawnFloor) * (this.s.trust / 100);
-    return Math.max(RUN_CONFIG.minSpawnInterval, (base * rush) / Math.max(0.2, pull));
+    // GreenCross takes a slice of the street; a fever puts it back and more.
+    const rival = this.rivalOpen ? RUN_CONFIG.rivalArrivalPenalty : 1;
+    const fever = this.feverActive ? RUN_CONFIG.feverArrivalBonus : 1;
+    const event = rival * fever;
+    const window = this.quotaRushActive ? RUN_CONFIG.rushWindowSpawnMultiplier : 1;
+    return Math.max(
+      RUN_CONFIG.minSpawnInterval,
+      (base * rush * event * window) / Math.max(0.2, pull)
+    );
   }
 
   public get dailyQuota(): number {
@@ -640,7 +699,8 @@ export class StoreRun {
       const tier = LICENSE_TIERS.find((t) => t.productIds.includes(prod.id))?.tier ?? 1;
       // Stocking a line pulls its own customers in: cheaper staples still dominate,
       // but a licensed category is no longer a rounding error.
-      return base * (1 + 0.45 * (tier - 1));
+      const fever = this.feverActive && shelfCategoryOf(prod) === 'antimalarial' ? RUN_CONFIG.feverDemandMultiplier : 1;
+      return base * (1 + 0.45 * (tier - 1)) * fever;
     });
     const total = weights.reduce((a, b) => a + b, 0);
     let roll = this.rng.next() * total;
@@ -685,6 +745,169 @@ export class StoreRun {
     return this.s.queue[0] ?? this.nextCustomer();
   }
 
+  // ---------------------------------------------------------------- story
+
+  /** The card that should be on screen today, if it has not been read. */
+  public get pendingStory(): StoryBeat | null {
+    if (this.s.ended) return null;
+    // Not `day === current`: an offline catch-up or a tab left open over a beat
+    // day must not swallow the card. A late card is still readable, and its effect
+    // is still owed to the player — the alternative is a story that silently skips.
+    return STORY_BEATS.find((b) => b.day <= this.s.day && !this.s.storySeen.includes(b.id)) ?? null;
+  }
+
+  public get storySeen(): readonly string[] {
+    return this.s.storySeen;
+  }
+
+  /** Numeric story flag: 0 when unset. */
+  public storyFlag(name: string): number {
+    return this.s.storyFlags[name] ?? 0;
+  }
+
+  public get rivalOpen(): boolean {
+    return this.storyFlag('rivalOpen') > 0;
+  }
+
+  /** Fever week: arrivals up and antimalarials in every basket, until the end of `feverUntil`. */
+  public get feverActive(): boolean {
+    const until = this.storyFlag('feverUntil');
+    return until > 0 && this.s.day <= until;
+  }
+
+  /** GreenCross' price war bites unless the shop's goodwill shields it. */
+  public get priceWarActive(): boolean {
+    const until = this.storyFlag('priceWarUntil');
+    return until > 0 && this.s.day <= until && this.storyFlag('priceWarShield') === 0;
+  }
+
+  public get priceStance(): PriceStance {
+    return this.s.priceStance;
+  }
+
+  public setPriceStance(stance: PriceStance): PriceStance {
+    this.s.priceStance = stance;
+    return this.s.priceStance;
+  }
+
+  /**
+   * What a sale is actually worth. Four things move it: the counter's stance,
+   * GreenCross' presence, their price war, and the evening rush. Margin is the
+   * whole game, so every one of them is a visible number, not a vibe.
+   */
+  public get revenueMultiplier(): number {
+    let m = PRICE_STANCE[this.s.priceStance].revenue;
+    if (this.rivalOpen) m *= RUN_CONFIG.rivalRevenuePenalty;
+    if (this.priceWarActive) m *= RUN_CONFIG.priceWarRevenueHit;
+    // A market day and the evening window are two halves of the same promise the
+    // HUD prints: the street comes, and it pays 12% more while it is here.
+    if (this.rushWindowActive) m *= RUN_CONFIG.rushWindowRevenueBonus;
+    return m;
+  }
+
+  /** A human-readable reason for the margin, for the HUD. */
+  public get marginNote(): string {
+    const stance = `${PRICE_STANCE[this.s.priceStance].label.toLowerCase()} · ${PRICE_STANCE[this.s.priceStance].blurb}`;
+    // The market condition used to replace the stance line outright, so exactly
+    // when the street was undercutting you the panel stopped saying what your
+    // own price was doing. Both, in one line.
+    if (this.priceWarActive) return `GreenCross price war −8% · ${stance}`;
+    if (this.rivalOpen) return `GreenCross −5% · ${stance}`;
+    return stance;
+  }
+
+  /**
+   * Mark a beat read and apply what it changes. A beat with choices only counts
+   * the choice the player actually made — there is no silent default.
+   */
+  public ackStory(beatId: string, choiceId?: string): StoryBeat | null {
+    const beat = STORY_BEATS.find((b) => b.id === beatId);
+    if (!beat) return null;
+    if (this.s.storySeen.includes(beat.id)) return null;
+    if (beat.day > this.s.day) return null;
+    if (beat.choices?.length && !choiceId) return null;
+
+    const effect = beat.id === 'collector_call'
+      ? (choiceId === 'stall' ? 'collector_stalled' : 'collector_paid')
+      : beat.effect;
+    this.applyStoryEffect(effect, choiceId);
+    this.s.storySeen.push(beat.id);
+    return beat;
+  }
+
+  private applyStoryEffect(effect: StoryBeat['effect'] | 'collector_stalled', choiceId?: string): void {
+    switch (effect) {
+      case 'rival_open':
+        this.s.storyFlags.rivalOpen = this.s.day;
+        break;
+      case 'fever_season':
+        this.s.storyFlags.feverUntil = this.s.day + RUN_CONFIG.feverDurationDays;
+        break;
+      case 'price_war': {
+        this.s.storyFlags.priceWarUntil = this.s.day + RUN_CONFIG.priceWarDays;
+        // Goodwill is the only defence a single shop has against a chain.
+        if (this.s.trust >= 60) {
+          this.s.storyFlags.priceWarShield = 1;
+          this.s.trust = Math.min(100, this.s.trust + 3);
+        } else {
+          this.s.storyFlags.priceWarShield = 0;
+        }
+        break;
+      }
+      case 'collector_paid': {
+        // He takes what is there, but never the last of it: a payment that leaves
+        // the shop unable to restock is a loss dressed as a heroic choice.
+        const demand = Math.min(RUN_CONFIG.collectorDemand, this.s.debt, Math.floor(this.s.cash * 0.7));
+        this.s.cash -= demand;
+        this.s.debt -= demand;
+        this.s.stats.debtRepaid += demand;
+        this.s.storyFlags.collectorPaid = this.s.day;
+        break;
+      }
+      case 'collector_stalled':
+        this.s.storyFlags.interestDue = RUN_CONFIG.collectorInterest;
+        this.s.trust = Math.max(0, this.s.trust - 3);
+        break;
+      case 'interest_paid': {
+        const due = this.s.storyFlags.interestDue ?? 0;
+        if (due > 0 && !this.s.storyFlags.collectorPaid) {
+          this.s.debt += due;
+          this.s.originalDebt += due;
+        }
+        this.s.storyFlags.interestDue = 0;
+        break;
+      }
+      case 'sade_stays':
+        // The street sees the same counter girl behind the same counter: goodwill.
+        this.s.trust = Math.min(100, this.s.trust + 2);
+        this.s.storyFlags.sadeStays = this.s.day;
+        break;
+      case 'ultimatum':
+        this.s.storyFlags.ultimatum = this.s.day;
+        break;
+      default:
+        break;
+    }
+    void choiceId;
+  }
+
+  // ---------------------------------------------------------------- rush
+
+  /** The quota rush window only: the part of the day the street arrives at once. */
+  public get quotaRushActive(): boolean {
+    return this.dayClock < this.rushWindowUntil;
+  }
+
+  /** Either rush — the quota window or a market day. Both pay the same bonus. */
+  public get rushWindowActive(): boolean {
+    return this.quotaRushActive || this.s.rushActive;
+  }
+
+  public get rushWindowRemaining(): number {
+    return Math.max(0, this.rushWindowUntil - this.dayClock);
+  }
+
+
   // ---------------------------------------------------------------- loop
 
   /**
@@ -698,6 +921,18 @@ export class StoreRun {
     if (step <= 0) return this.drainEvents();
 
     this.dayClock += step;
+
+    // 0. The evening rush: the day is past halfway and the street decides to
+    //    come at once. One window a day, announced, and it pays better.
+    if (this.s.rushActive && !this.marketDayAnnounced) {
+      this.marketDayAnnounced = true;
+      this.emit({ type: 'rush_window', seconds: 8, reason: 'market_day' });
+    }
+    if (!this.rushWindowFired && !this.s.rushActive && this.s.servedToday >= this.s.dailyQuota * RUN_CONFIG.rushWindowAtQuotaShare) {
+      this.rushWindowFired = true;
+      this.rushWindowUntil = this.dayClock + RUN_CONFIG.rushWindowDuration;
+      this.emit({ type: 'rush_window', seconds: RUN_CONFIG.rushWindowDuration, reason: 'quota' });
+    }
 
     // 1. Customer arrivals, capped by the day's quota and the queue.
     this.spawnTimer += step;
@@ -713,11 +948,16 @@ export class StoreRun {
 
     // 2. Patience decay and walk-outs.
     const cleanerDamping = this.s.employees.cleaner.count > 0 ? 0.6 : 1;
+    // Premium pricing costs patience: a customer who feels overcharged leaves
+    // faster, which is the counterweight that makes the extra 18% a decision.
+    const stancePatience = PRICE_STANCE[this.s.priceStance].patience;
     for (let i = this.s.queue.length - 1; i >= 0; i--) {
       const c = this.s.queue[i];
       // Warmup: the first seconds of a day belong to the player getting oriented,
       // not to the queue. Trust used to bleed before the player could move.
-      if (this.dayClock > RUN_CONFIG.patienceWarmupSeconds) c.patience -= step * cleanerDamping;
+      if (this.dayClock > RUN_CONFIG.patienceWarmupSeconds) {
+        c.patience -= (step * cleanerDamping) / stancePatience;
+      }
       if (c.patience <= 0) {
         this.s.queue.splice(i, 1);
         this.s.stats.customersLost += 1;
@@ -839,7 +1079,7 @@ export class StoreRun {
    * (the cashier walks it to the till); otherwise it drops on the floor for the
    * player to collect, which is the tactile part of the loop.
    */
-  public serveFront(viaStaff = false): { ok: boolean; customer?: QueuedCustomer; revenue?: number; reason?: 'none' | 'stock' } {
+  public serveFront(viaStaff = false): { ok: boolean; customer?: QueuedCustomer; revenue?: number; reason?: 'none' | 'stock' | 'price' } {
     if (this.s.ended) return { ok: false, reason: 'none' };
     const front = this.s.queue[0];
     if (!front) return { ok: false, reason: 'none' };
@@ -852,15 +1092,26 @@ export class StoreRun {
       return { ok: false, reason: 'stock' };
     }
 
+    const stance = PRICE_STANCE[this.s.priceStance];
+    // Premium has a cost the player pays in public: the customer who was only
+    // browsing hears the price and leaves, and the street hears about it.
+    if (stance.walkout > 0 && this.rng.next() < stance.walkout) {
+      this.s.queue.shift();
+      this.s.stats.customersLost += 1;
+      this.s.trust = Math.max(0, this.s.trust - 2);
+      this.emit({ type: 'customer_lost', customer: front, reason: 'price' });
+      return { ok: false, reason: 'price' };
+    }
+
     // A short shelf means a short basket: the customer buys what is actually there.
     const sold = Math.min(available, front.items);
-    const revenue = front.unitPrice * sold;
+    const revenue = Math.round(front.unitPrice * sold * this.revenueMultiplier);
     this.s.shelves[front.category] = available - sold;
     this.s.queue.shift();
     this.s.servedToday += 1;
     this.s.stats.customersServed += 1;
     this.s.stats.revenue += revenue;
-    this.s.trust = Math.min(100, this.s.trust + RUN_CONFIG.saleTrustGain);
+    this.s.trust = Math.max(0, Math.min(100, this.s.trust + RUN_CONFIG.saleTrustGain + stance.trust));
 
     if (viaStaff) {
       this.s.cash += revenue;
@@ -1086,11 +1337,16 @@ export class StoreRun {
     this.s.day += 1;
     this.s.servedToday = 0;
     this.dayClock = 0;
+    this.rushWindowUntil = -1;
+    this.rushWindowFired = false;
+    this.marketDayAnnounced = false;
     this.s.stats.revenue = 0;
     this.s.stats.cogs = 0;
     this.s.rushActive =
       RUN_CONFIG.rushEveryNthDay > 0 && this.s.day % RUN_CONFIG.rushEveryNthDay === 0;
-    if (this.s.rushActive) this.s.stats.rushHours += 1;
+    if (this.s.rushActive) {
+      this.s.stats.rushHours += 1;
+    }
     this.spawnTimer = 0;
     this.s.counterfeitCrate = this.maybeCounterfeitCrate();
 

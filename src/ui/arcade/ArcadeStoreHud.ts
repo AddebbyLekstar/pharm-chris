@@ -1,4 +1,5 @@
-import { EMPLOYEES, EmployeeRole, DayReport, LICENSE_TIERS, RUN_CONFIG, StoreRun, UPGRADES, UpgradeId } from '../../sim/progression';
+import { EMPLOYEES, EmployeeRole, DayReport, LICENSE_TIERS, PRICE_STANCE, PriceStance, RUN_CONFIG, StoreRun, UPGRADES, UpgradeId } from '../../sim/progression';
+import { SPEAKER_ROLE, StoryBeat } from '../../sim/story';
 import { Onboarding, ONBOARDING_DONE, nextObjective } from '../../sim/onboarding';
 import { EndgameReport } from '../../sim/types';
 import { OfflineResult, formatDuration } from '../../sim/save';
@@ -12,6 +13,8 @@ export interface HudContext {
   cashOnFloor: number;
   shelfStock: number;
   playerSpeedLevel: number;
+  /** Wet days: the HUD draws the rain because the sim only knows the calendar. */
+  rainy?: boolean;
 }
 
 export interface HudCallbacks {
@@ -66,7 +69,18 @@ export const hudShellHtml = (): string => `
         <div id="pharm-objective"><span>WALK TO THE DOCK</span></div>
         <div id="pharm-toasts"></div>
       </div>
+      <div id="pharm-hour" aria-hidden="true"></div>
+      <div id="pharm-weather" aria-hidden="true"></div>
+      <div id="pharm-shutter" aria-hidden="true"></div>
       <div class="hint"><span id="hud-hint">WASD / drag to move — hold still on a zone to act</span></div>
+      <div id="pharm-stance" role="group" aria-label="Counter pricing">
+        <span class="lab">PRICE</span>
+        <button type="button" data-stance="under">−12%</button>
+        <button type="button" data-stance="fair" class="on">LIST</button>
+        <button type="button" data-stance="premium">+18%</button>
+        <em id="pharm-stance-note">list price</em>
+      </div>
+      <div id="pharm-rush" aria-live="polite"><b>EVENING RUSH</b><span id="pharm-rush-sub">the street is coming</span></div>
       <button id="pharm-invest-btn">INVEST<span class="badge" id="hud-invest-hint">licences · staff · upgrades</span></button>
       <div id="pharm-drawer">
         <header><h3>Store Investment</h3><button class="buy ghost hud-icon-btn" id="pharm-drawer-close" aria-label="Close investment drawer">×</button></header>
@@ -520,6 +534,137 @@ export const hudCss = (): string => `
       #pharm-debug.open { display: block; }
 
       /* ---- day-close ledger: the screen that explains the game ---- */
+      /* Counter pricing: three honest positions, and the reason for the current margin. */
+      #pharm-stance {
+        position: absolute; left: calc(12px + env(safe-area-inset-left, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        z-index: 14; pointer-events: auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+        padding: 5px 8px 5px 9px; border: 1px solid var(--pharm-ink); border-radius: 3px;
+        background: rgba(244, 234, 216, 0.94); box-shadow: 0 2px 0 rgba(43, 33, 25, 0.5);
+        font-family: var(--pharm-body); color: var(--pharm-ink);
+      }
+      #pharm-stance .lab { font-size: 0.5rem; letter-spacing: 0.16em; opacity: 0.6; margin-right: 2px; }
+      #pharm-stance button {
+        min-height: 32px; min-width: 42px; padding: 0 7px;
+        border: 1px solid rgba(43, 33, 25, 0.35); border-radius: 2px;
+        background: transparent; color: var(--pharm-ink);
+        font-family: inherit; font-weight: 700; font-size: 0.62rem; letter-spacing: 0.04em;
+        font-variant-numeric: tabular-nums; cursor: pointer;
+      }
+      #pharm-stance button.on { background: var(--pharm-ink); color: var(--pharm-cream); border-color: var(--pharm-ink); }
+      #pharm-stance em { font-style: normal; font-size: 0.52rem; line-height: 1.1; opacity: 0.68; max-width: 96px; }
+      @media (max-width: 560px) {
+        /* Above the hint strip, which itself sits above the action row. */
+        #pharm-stance { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); padding: 4px 6px; gap: 3px; }
+        /* The stance blurb repeats the selected button, so it stays hidden — but a
+           market move (a rival's price war) is not on any button, so that line shows. */
+        #pharm-stance em { display: none; }
+        #pharm-stance em.cond { display: block; flex-basis: 100%; max-width: none; font-size: 0.5rem; }
+        #pharm-stance button { min-width: 38px; min-height: 30px; font-size: 0.58rem; }
+      }
+
+      /* Evening rush: one window a day, announced, +12% on every sale. */
+      #pharm-rush {
+        /* Bottom-centre: the top third belongs to the day HUD and the tutorial. */
+        position: absolute; left: 50%; bottom: calc(176px + env(safe-area-inset-bottom, 0px));
+        transform: translate(-50%, 8px); z-index: 15;
+        display: flex; flex-direction: column; align-items: center; gap: 1px;
+        padding: 6px 16px; border: 1px solid var(--pharm-ink); border-radius: 2px;
+        background: var(--pharm-ochre, #d8a13a); color: #2b2119;
+        opacity: 0; pointer-events: none; transition: opacity 0.28s ease, transform 0.28s ease;
+      }
+      #pharm-rush.open { opacity: 1; transform: translate(-50%, 0); }
+      #pharm-rush b { font-size: 0.72rem; letter-spacing: 0.2em; }
+      #pharm-rush span { font-size: 0.56rem; letter-spacing: 0.04em; opacity: 0.8; }
+
+      /* Story cards: a page from the ledger, not a dialogue box.
+         Scoped to #pharm-modal-host so the base .modal button styling (the red
+         primary button) cannot leak into a two-choice card. */
+      #pharm-modal-host .modal.story { background: #f6efdf; padding: 16px 16px 14px; }
+      #pharm-modal-host .modal.story .kicker {
+        font-size: 0.56rem; letter-spacing: 0.2em; text-transform: uppercase;
+        color: var(--pharm-ink-soft); margin-bottom: 7px;
+      }
+      #pharm-modal-host .modal.story .speaker { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+      #pharm-modal-host .modal.story .speaker b {
+        font-family: var(--pharm-display); font-size: 0.9rem; letter-spacing: 0.02em; text-transform: none;
+      }
+      #pharm-modal-host .modal.story .speaker span {
+        font-size: 0.56rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--pharm-ink-soft);
+      }
+      #pharm-modal-host .modal.story h2 {
+        margin: 3px 0 9px; padding-bottom: 7px; border-bottom: 1px solid rgba(43, 33, 25, 0.25);
+        font-size: 0.96rem; line-height: 1.28; letter-spacing: 0.01em; text-transform: none;
+      }
+      #pharm-modal-host .modal.story p {
+        font-size: 0.78rem; line-height: 1.46; margin: 0 0 8px; color: #3a2f22;
+        font-family: var(--pharm-body);
+      }
+      #pharm-modal-host .modal.story .choices { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+      #pharm-modal-host .modal.story .choices button {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+        width: 100%; flex: none; min-height: 0; padding: 9px 11px; text-align: left;
+        border: 1px solid var(--pharm-ink); border-radius: 2px;
+        background: transparent; color: var(--pharm-ink); box-shadow: none;
+        text-transform: none; letter-spacing: 0; font-family: var(--pharm-body); cursor: pointer;
+      }
+      #pharm-modal-host .modal.story .choices button:hover,
+      #pharm-modal-host .modal.story .choices button:focus-visible { background: rgba(43, 33, 25, 0.07); }
+      #pharm-modal-host .modal.story .choices button b { font-size: 0.76rem; letter-spacing: 0.01em; text-transform: none; }
+      #pharm-modal-host .modal.story .choices button span {
+        font-size: 0.6rem; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.72;
+      }
+
+      /* The hour, painted over the room: one multiply layer that warms and
+         darkens as the quota fills, so dusk reads even on the unlit materials
+         the lamps cannot reach. Opacity-only changes, so the compositor owns it. */
+      #pharm-hour {
+        position: absolute; inset: 0; z-index: 5; pointer-events: none;
+        opacity: 0; mix-blend-mode: multiply; transition: opacity 1.6s ease;
+        background: radial-gradient(115% 85% at 50% 40%,
+          rgba(255, 176, 96, 0.10) 0%,
+          rgba(96, 62, 30, 0.38) 46%,
+          rgba(26, 17, 9, 0.72) 100%);
+      }
+
+      /* Rain on a wet trading day. The streaks live on one layer and fall with a
+         transform, so the compositor moves them instead of the main thread
+         repainting two full-screen gradients every frame. */
+      #pharm-weather {
+        position: absolute; inset: 0; z-index: 6; pointer-events: none;
+        opacity: 0; transition: opacity 1.2s ease; overflow: hidden;
+      }
+      #pharm-weather::before {
+        content: ''; position: absolute; left: -20px; right: -20px; top: -80px; bottom: -80px;
+        background-image: repeating-linear-gradient(
+          100deg,
+          rgba(198, 220, 230, 0.22) 0 1px,
+          transparent 1px 9px
+        );
+        transform: translate3d(0, 0, 0);
+      }
+      #pharm-weather.rain { opacity: 1; }
+      #pharm-weather.rain::before { animation: pharmRain 0.75s linear infinite; will-change: transform; }
+      @keyframes pharmRain {
+        from { transform: translate3d(0, -72px, 0); }
+        to { transform: translate3d(-16px, 0, 0); }
+      }
+
+      /* The day closes with the shutter coming down: the shop, then the ledger. */
+      #pharm-shutter { position: absolute; inset: 0; z-index: 20; pointer-events: none; overflow: hidden; }
+      #pharm-shutter::before {
+        content: ''; position: absolute; left: 0; right: 0; top: 0; height: 100%;
+        background: repeating-linear-gradient(180deg, #1b2420 0 14px, #26312b 14px 28px);
+        box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.55);
+        transform: translateY(-101%);
+      }
+      #pharm-shutter.closing::before { animation: pharmShutter 1.15s cubic-bezier(0.7, 0, 0.3, 1) forwards; }
+      @keyframes pharmShutter {
+        0% { transform: translateY(-101%); }
+        42% { transform: translateY(0); }
+        58% { transform: translateY(0); }
+        100% { transform: translateY(101%); }
+      }
+
       #pharm-day-report {
         position: absolute; left: 50%; top: max(26%, 180px); transform: translate(-50%, -10px) scale(0.98);
         width: min(330px, calc(100vw - 28px));
@@ -599,6 +744,18 @@ export class ArcadeStoreHud {
   private drawerBody!: HTMLElement;
   private debugEl!: HTMLElement;
   private modalHost!: HTMLElement;
+  private stanceEl!: HTMLElement;
+  private stanceNote!: HTMLElement;
+  private rushEl!: HTMLElement;
+  private rushTimer: number | null = null;
+  private weatherEl!: HTMLElement;
+  private hourEl!: HTMLElement;
+  private shutterEl!: HTMLElement;
+  private raining = false;
+  /** A day report that arrived while another card was open. */
+  private queuedReport: DayReport | null = null;
+  /** A card the player cannot dismiss without answering it. */
+  private blocking = false;
   private dayReportEl!: HTMLElement;
   private dayReportTimer: number | null = null;
   private lastObjective = '';
@@ -656,6 +813,22 @@ export class ArcadeStoreHud {
     hud.querySelector('#pharm-invest-btn')!.addEventListener('click', () => this.toggleDrawer());
     hud.querySelector('#pharm-drawer-close')!.addEventListener('click', () => this.toggleDrawer(false));
 
+    this.stanceEl = hud.querySelector('#pharm-stance')!;
+    this.stanceNote = hud.querySelector('#pharm-stance-note')!;
+    this.stanceEl.addEventListener('click', (ev) => {
+      const btn = (ev.target as HTMLElement).closest('button[data-stance]') as HTMLElement | null;
+      if (!btn) return;
+      const stance = btn.dataset.stance as PriceStance;
+      this.run.setPriceStance(stance);
+      this.setStanceUi(stance);
+      this.cb.onSave();
+    });
+    this.setStanceUi(this.run.priceStance);
+    this.rushEl = hud.querySelector('#pharm-rush')!;
+    this.weatherEl = hud.querySelector('#pharm-weather')!;
+    this.hourEl = hud.querySelector('#pharm-hour')!;
+    this.shutterEl = hud.querySelector('#pharm-shutter')!;
+
     const dayReport = document.createElement('div');
     dayReport.id = 'pharm-day-report';
     dayReport.addEventListener('click', () => dayReport.classList.remove('open'));
@@ -665,6 +838,10 @@ export class ArcadeStoreHud {
 
   /** Day-close reconciliation. Non-blocking: it fades after 7 s or on tap. */
   public showDayReport(report: DayReport): void {
+    if (this.modalOpen) {
+      this.queuedReport = report;
+      return;
+    }
     setNairaHtml(this.dayReportEl, dayReportHtml(report));
     this.dayReportEl.classList.add('open');
     if (this.dayReportTimer !== null) window.clearTimeout(this.dayReportTimer);
@@ -695,6 +872,110 @@ export class ArcadeStoreHud {
   }
 
   // ------------------------------------------------------------------ frame
+
+  /** Wet day on the street: draw the rain. */
+  /** 0 = shutters up, 1 = the last hour before close. */
+  setHour(progress: number): void {
+    if (!this.hourEl) return;
+    const t = Math.max(0, Math.min(1, progress));
+    const dark = Math.max(0, Math.min(1, (t - 0.34) / 0.66));
+    this.hourEl.style.opacity = (dark * 0.9).toFixed(3);
+  }
+
+  public setRain(rainy: boolean): void {
+    if (!this.weatherEl || rainy === this.raining) return;
+    this.raining = rainy;
+    this.weatherEl.classList.toggle('rain', rainy);
+  }
+
+  /** The shutter comes down and the day's ledger gets read behind it. */
+  public closeShutter(): void {
+    if (!this.shutterEl) return;
+    this.shutterEl.classList.remove('closing');
+    // Force a reflow so a second close in the same frame restarts the animation.
+    void this.shutterEl.offsetWidth;
+    this.shutterEl.classList.add('closing');
+    window.setTimeout(() => this.shutterEl.classList.remove('closing'), 1300);
+  }
+
+  /** Paint the three pricing positions and the reason the margin is what it is. */
+  public setStanceUi(stance: PriceStance): void {
+    if (!this.stanceEl) return;
+    for (const btn of Array.from(this.stanceEl.querySelectorAll('button[data-stance]'))) {
+      const el = btn as HTMLElement;
+      el.classList.toggle('on', el.dataset.stance === stance);
+      el.title = PRICE_STANCE[el.dataset.stance as PriceStance].blurb;
+    }
+    this.stanceNote.textContent = this.run.marginNote;
+    // On a phone the note line is hidden unless the street itself has moved —
+    // then it is the one thing the buttons cannot tell you.
+    this.stanceNote.classList.toggle('cond', /GreenCross/.test(this.run.marginNote));
+    this.stanceNote.style.color = stance === 'premium' ? '#9a3b2a' : '';
+  }
+
+  /**
+   * A story card. Blocking by design: the room is paused behind it, so the
+   * player reads rather than tapping through while serving a queue.
+   */
+  public showStory(beat: StoryBeat, onDone: (choiceId?: string) => void, opts: { late?: boolean } = {}): void {
+    const role = SPEAKER_ROLE[beat.speaker] ?? '';
+    // A narrator beat has no face at the counter: the kicker already names the
+    // street, and repeating it as a "speaker" reads like a placeholder.
+    const speakerRow =
+      beat.speaker === 'narrator'
+        ? ''
+        : `<div class="speaker"><b>${beat.speakerName}</b><span>${role}</span></div>`;
+    // A story card outranks the day ledger: read the scene, then the numbers.
+    this.dayReportEl?.classList.remove('open');
+    if (this.dayReportTimer !== null) {
+      window.clearTimeout(this.dayReportTimer);
+      this.dayReportTimer = null;
+    }
+    const choices = beat.choices?.length
+      ? `<div class="choices">${beat.choices
+          .map(
+            (c) =>
+              `<button type="button" data-choice="${c.id}"><b>${c.label}</b>${c.hint ? `<span>${c.hint}</span>` : ''}</button>`
+          )
+          .join('')}</div>`
+      : `<div class="actions"><button id="modal-story-ok">CONTINUE</button></div>`;
+
+    this.openModal(`
+      <div class="kicker">${beat.kicker}${opts.late ? ' · read late' : ''}</div>
+      ${speakerRow}
+      <h2>${beat.title}</h2>
+      ${beat.body.map((p) => `<p>${p}</p>`).join('')}
+      ${choices}
+    `);
+    this.modalHost.querySelector('.modal')?.classList.add('story');
+    this.blocking = true;
+
+    let settled = false;
+    const finish = (choiceId?: string) => {
+      if (settled) return;
+      settled = true;
+      this.closeModal();
+      onDone(choiceId);
+    };
+
+    this.modalHost.querySelectorAll<HTMLElement>('button[data-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => finish(btn.dataset.choice));
+    });
+    this.modalHost.querySelector('#modal-story-ok')?.addEventListener('click', () => finish());
+  }
+
+  /** The evening rush banner. Auto-hides; the sim owns the window, not the HUD. */
+  public showRush(seconds: number, sub = 'the street is coming · +12%'): void {
+    if (!this.rushEl) return;
+    const label = this.rushEl.querySelector('#pharm-rush-sub');
+    if (label) label.textContent = sub;
+    this.rushEl.classList.add('open');
+    if (this.rushTimer !== null) window.clearTimeout(this.rushTimer);
+    this.rushTimer = window.setTimeout(() => {
+      this.rushEl.classList.remove('open');
+      this.rushTimer = null;
+    }, Math.max(1200, seconds * 1000));
+  }
 
   public update(ctx: HudContext): void {
     const key = [
@@ -752,6 +1033,12 @@ export class ArcadeStoreHud {
     }
 
     if (this.debug && this.debugEl.classList.contains('open')) this.renderDebug();
+    // The margin reason changes without a click: a price war expires, GreenCross
+    // opens, the rush starts. Keep the note honest even when the player does not
+    // touch the buttons.
+    if (this.stanceNote && this.stanceNote.textContent !== this.run.marginNote) {
+      this.setStanceUi(this.run.priceStance);
+    }
   }
 
   private objectiveFor(ctx: HudContext): string {
@@ -894,13 +1181,26 @@ export class ArcadeStoreHud {
   }
 
   public closeModal(): void {
+    this.blocking = false;
     this.modalHost.classList.remove('open');
     this.modalHost.innerHTML = '';
     this.notifyOverlay();
+    // A day can end while a story card is up. The ledger waits its turn rather
+    // than stacking two cards on top of each other.
+    if (this.queuedReport) {
+      const report = this.queuedReport;
+      this.queuedReport = null;
+      this.showDayReport(report);
+    }
   }
 
   public get modalOpen(): boolean {
     return this.modalHost.classList.contains('open');
+  }
+
+  /** True while a card is waiting for an answer (a story beat, not a ledger). */
+  public get blockingModalOpen(): boolean {
+    return this.blocking && this.modalOpen;
   }
 
   public showOffline(result: OfflineResult): void {

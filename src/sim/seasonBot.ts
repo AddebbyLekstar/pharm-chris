@@ -64,6 +64,8 @@ export interface SeasonTrace {
   inspections: Array<{ day: number; defectType: string; fine: number; sealed: boolean }>;
   raid: { day: number; clues: number; debtRelief: number; cashReward: number } | null;
   masChecks: number;
+  /** Story beats the run actually read, so the proof records the spine it played. */
+  storySeen: string[];
   counterfeitsAccepted: number;
   counterfeitTrustDelta: number;
   dayEndNets: number[];
@@ -206,6 +208,21 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
 
     if (!shiftClosed) run.endDay();
     if (run.ended) break;
+
+    // The story spine is part of the shipped game: a bot that ignores it would be
+    // proving a different, easier season. It reads every card the day it appears,
+    // pays the collector whenever the till can carry it, and stalls when it cannot.
+    let guard = 0;
+    while (run.pendingStory && guard++ < 4) {
+      const beat = run.pendingStory;
+      const choice = beat.choices?.length
+        ? run.cash > 400_000
+          ? 'pay'
+          : 'stall'
+        : undefined;
+      if (!run.ackStory(beat.id, choice)) break;
+    }
+
     invest(run, policy);
   }
 
@@ -243,6 +260,7 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
     inspections,
     raid,
     masChecks,
+    storySeen: [...run.storySeen],
     counterfeitsAccepted,
     counterfeitTrustDelta,
     dayEndNets: run.dayLog.map((d) => d.net),

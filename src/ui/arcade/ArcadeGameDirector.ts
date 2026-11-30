@@ -18,6 +18,7 @@ import { ArcadeStaff } from './ArcadeStaff';
 import { DayReport, PRODUCTS_BY_ID, ShelfCategory, StoreRun, UPGRADES } from '../../sim/progression';
 import { Customer, EndgameReport, InspectionResult } from '../../sim/types';
 import { OnboardingKind } from '../../sim/onboarding';
+import { StoryBeat, isRainyDay } from '../../sim/story';
 import { COUNTER, UPGRADE_PADS } from './layout';
 
 export interface DirectorHooks {
@@ -26,6 +27,9 @@ export interface DirectorHooks {
   onEndingPrompt?: (run: StoreRun) => void;
   onInspection?: (result: InspectionResult) => void;
   onCounterfeit?: (crate: { productId: string; unitCost: number }) => void;
+  onStory?: (beat: StoryBeat) => void;
+  onRush?: (seconds: number, reason: 'quota' | 'market_day') => void;
+  onHour?: (progress: number) => void;
   onSave?: () => void;
   onOnboarding?: (kind: OnboardingKind) => void;
 }
@@ -81,6 +85,11 @@ export class ArcadeGameDirector {
   /** Pads the player is currently standing on, so the price label fires once. */
   private padInside = new Set<string>();
   private endingPrompted = false;
+  /** The last story card pushed to the HUD, so a paused frame cannot re-open it. */
+  private storyShownFor: string | null = null;
+  /** Weather for today, rolled once per day from the day number. */
+  private rainyDay = false;
+  private rainyDayFor = -1;
   private expansionLevel = 0;
   private frameTimes: number[] = [];
   private cashSpawnPos = new THREE.Vector3(0, 1.25, 1.5);
@@ -416,9 +425,19 @@ export class ArcadeGameDirector {
     this.player.update(physDelta, dir);
     this.stack.update(physDelta, dir);
 
+    // 1b. The room's light follows the work: dawn at open, dusk at quota.
+    this.updateDaylight();
+
     // 2. Economy
     const events = this.run.tick(simDelta);
     this.handleRunEvents(events);
+
+    // 2b. Story: the card for today, once. The room pauses behind it.
+    const beat = this.run.pendingStory;
+    if (beat && this.storyShownFor !== beat.id) {
+      this.storyShownFor = beat.id;
+      this.hooks.onStory?.(beat);
+    }
 
     // 3. Player interactions with the floor
     this.handleDock();
@@ -482,6 +501,25 @@ export class ArcadeGameDirector {
     this.viewport.render();
   }
 
+
+  /** Whether today is a wet trading day. */
+  public get raining(): boolean {
+    return this.rainyDay;
+  }
+
+  /** Paint the lighting for the current point in the day, and set the camera bias. */
+  private updateDaylight(): void {
+    if (this.rainyDayFor !== this.run.day) {
+      this.rainyDayFor = this.run.day;
+      this.rainyDay = isRainyDay(this.run.day);
+    }
+    const quota = Math.max(1, this.run.dailyQuota);
+    const progress = 0.12 + 0.88 * Math.min(1, this.run.servedToday / quota);
+    this.scene.setDaylight(progress, this.rainyDay);
+    this.hooks.onHour?.(progress);
+    this.viewport.rushBias = this.run.rushWindowActive ? 1 : 0;
+  }
+
   private handleRunEvents(events: ReturnType<StoreRun['tick']>): void {
     for (const ev of events) {
       switch (ev.type) {
@@ -491,11 +529,13 @@ export class ArcadeGameDirector {
           break;
         }
         case 'customer_lost': {
-          this.juice.spawnFloatingText(
-            ev.reason === 'stock' ? 'SHELF EMPTY — CUSTOMER LEFT' : 'CUSTOMER GAVE UP',
-            new THREE.Vector3(0, 1.9, 2.4),
-            '#FF5252'
-          );
+          const text =
+            ev.reason === 'stock'
+              ? 'SHELF EMPTY — CUSTOMER LEFT'
+              : ev.reason === 'price'
+                ? '“TOO EXPENSIVE” — THEY WALKED'
+                : 'CUSTOMER GAVE UP';
+          this.juice.spawnFloatingText(text, new THREE.Vector3(0, 1.9, 2.4), '#FF5252');
           if (this.outOfStockCooldown <= 0) {
             soundFx.playBuzz?.();
             this.outOfStockCooldown = 2;
@@ -525,6 +565,15 @@ export class ArcadeGameDirector {
         }
         case 'season_ended': {
           this.hooks.onSeasonEnded?.(ev.report);
+          break;
+        }
+        case 'rush_window': {
+          this.hooks.onRush?.(ev.seconds, ev.reason);
+          this.juice.spawnFloatingText(
+            ev.reason === 'market_day' ? 'MARKET DAY' : 'EVENING RUSH',
+            new THREE.Vector3(0, 2.4, 1.2),
+            '#FFD54F'
+          );
           break;
         }
         case 'save_due': {

@@ -693,3 +693,89 @@ npx vitest run
 npm run build
 npx vite --port 3030        # play at 390x844
 ```
+
+## Result of record — 2026-11-30, story spine, counter stance, rush and rain
+
+**Not box-gated, not deployed.** Local build `index-U-0-jAE1.js` (306.11 kB, gzip
+95.31), `three-BkUtk96O.js` (544.96 kB), CSS `index-Dbcxbr8y.css` (33.23 kB).
+`tsc --noEmit` clean · `npx vitest run` **354/354 in 39 files** · `npm run build` clean.
+The two-box Instabox gate has not been re-run on this artifact; the 29 Nov record is the
+last box-gated build.
+
+### The browser gate: `node scripts/story_pass.mjs` → 29/29
+
+WebKit, iPhone 17.5 UA, 390×844 DPR 3, against `vite preview` of the built bundle. The
+pass drives the run by reading cards, so it certifies the queue a player sees rather
+than a scripted path.
+
+- **Card** — collector card, day 30: kicker `Day 30 · outside the shutter`, 3
+  paragraphs, choices `pay,stall`, rect `{top:219,left:16,right:374,bottom:625}` inside
+  390×844, `scrollWidth 390` (no sideways overflow).
+- **Order** — `pendingStory` stepped `sade_stays → greencross_opens → fever_season →
+  collector_call`, and after the choice all four are in `storySeen`. A missed beat is
+  never skipped; it is owed.
+- **Paused** — `director.paused` true, `served 0→0`, cash unchanged over 3 s, page still
+  rendering **1.33–1.66 fps against 2.32–2.99 fps unpaused**. The liveness witness is now
+  relative to this browser's own frame rate; the old "≥60 frames in 3 s" threshold read a
+  software-rendered 2 fps as a dead loop.
+- **Escape** — dispatched at the open card: card stays open, `pendingStory` and
+  `storySeen` unchanged. A beat cannot be thrown away.
+- **Choice** — pay: debt ₦4,200,000 → ₦4,050,000 and cash ₦4,994,000 → ₦4,844,000 on the
+  same click; card closes, room resumes.
+- **Stance** — premium lands on the run, button shows selected, margin note goes
+  `GreenCross −5% · fair · list price` → `GreenCross −5% · premium · +18% · goodwill
+  down`, and the note is visible on a 390-wide phone (h 9 px at y 712–721).
+- **Rush** — banner at the 55 % quota mark, `bottom 668` (clear of the home-indicator
+  band), revenue ×1.12. **Market day** — announced once as `market day · +12% all day`
+  on day 33, revenue ×1.256 measured.
+- **Rain** — a wet day sets `.rain` and the layer reaches opacity 1 (read after the 1.4 s
+  CSS fade).
+- **Shutter + ledger** — closing the day through the director's tick (quota reached, not
+  a direct `endDay()`) plays `#pharm-shutter.closing`; the ledger arrives **1,102–1,260
+  ms** later.
+- **Console** — zero errors.
+
+Evidence: `instabox-proof/story-pass/report.json`, `advance-trace.json`, and stills
+`01-story-day30.png` … `06-shutter.png`.
+
+### Three defects this pass found
+
+1. **The margin note hid the player's own price exactly when the street moved.**
+   `marginNote` returned `GreenCross price war −8%` / `GreenCross took the street −5%`
+   instead of the stance line, so the HUD stopped saying what the counter was doing during
+   a price war. Now composed: market move + stance. Pinned in
+   `tests/story_and_pricing.test.ts`.
+2. **On phones the note was `display: none`** (≤560 px), so the only readable trace of a
+   rival's move vanished on the platform the game ships to. It now shows on phones only
+   when a market move is live (`em.cond`), and the panel wraps instead of clipping.
+3. **A card no key could close froze the room** — the courier offer is a plain `.modal`,
+   not `.modal.story`, and the pass stalled with `paused=true` and nothing on screen. Not
+   a game defect (its own buttons work), but the same shape as one; the probe now clears
+   any modal.
+
+### Simulation changes behind the pass
+
+- `pendingStory` is a **catch-up queue**: earliest unread beat whose day has arrived, so a
+  tab left open overnight or a run resumed offline still gets its cards in order.
+  `ackStory` refuses beats dated after today, so the queue cannot run ahead.
+- Market days announce themselves once (`marketDayAnnounced`, reset on day advance) and
+  pay +12 % all day through `revenueMultiplier`; the timed window keeps its own
+  `quotaRushActive` so the spawn multiplier is not applied twice on a market day.
+- `sade_stays` no longer promises a ₦3,500/day counter-hire nothing implemented.
+- The season bot reads the spine (pays the collector when it can, stalls when it cannot),
+  so `docs/SEASON-PROOF.md` now records a season a player can actually play — including
+  the ₦80,000 day-45 interest that makes a solvent run's principal ₦4,280,000.
+
+**Still open:** no real iPhone (touch, address-bar resize, safe-area insets, A-series
+frame budget); in-world close-up and story panel type-in unbuilt; distribution channel
+undecided; the two-box gate not re-run since the 29 Nov build.
+
+Reproduce:
+
+```bash
+npx tsc --noEmit
+npx vitest run
+npm run build
+npx vite preview --port 3030 --strictPort &
+node scripts/story_pass.mjs
+```

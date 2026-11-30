@@ -14,14 +14,21 @@ npx vitest run tests/season_bot.test.ts    # asserts it
 
 ## Results (current build)
 
-| Policy | Seed | Strategy | Ending | Debt repaid | Cash at day 90 | Trust | Served | Tier | Staff | Inspections | Raid | MAS |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| play well, service the debt | 19980812 | greedy | `STAYED_SOLVENT` | ₦4,200,000 (100 %) | ₦424,566 | 100 | 4,776 | 5 | 2 | 1 (pass) | ✅ | 18 |
-| reinvest, leave ₦1.2M outstanding | 19980812 | greedy | `STAYED_BARELY` | ₦3,033,015 (72 %) | ₦526,872 | 100 | 4,994 | 5 | 2 | 1 (pass) | ✅ | 18 |
-| clear it, then fly | 4242 | greedy | `LEFT_SHOP_TO_SADE` | ₦4,200,000 (100 %) | ₦439,928 | 100 | 4,790 | 5 | 2 | 1 (pass) | ✅ | 18 |
-| fly with a balance | 4242 | greedy | `LEFT_SHOP_SOLD` | ₦3,038,730 (72 %) | ₦564,152 | 100 | 4,876 | 5 | 2 | 1 (pass) | ✅ | 18 |
-| never invest, never pay | 99 | idle | `SEALED_DEBT` | ₦250,000 (6 %) | ₦0 | 0 | 0 | 1 | 0 | 1 (pass) | — | 0 |
-| no pharmacist, shelf the fakes | 11 | casual | `SEALED_COMPLIANCE` | — (sealed at day 75) | ₦7,128,552 | 90 | 3,548 | 5 | 0 | **2 (2nd seals)** | ✅ | 15 |
+| Policy | Seed | Strategy | Ending | Debt repaid | Cash at day 90 | Trust | Served | Tier | Staff | Inspections | Raid | MAS | Story beats |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| play well, service the debt | 19980812 | greedy | `STAYED_SOLVENT` | ₦4,280,000 (100 %) | ₦113,103 | 100 | 4,880 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| reinvest, leave ₦1.1M outstanding | 19980812 | greedy | `STAYED_BARELY` | ₦3,131,089 (73 %) | ₦635,076 | 100 | 5,022 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| clear it, then fly | 4242 | greedy | `LEFT_SHOP_TO_SADE` | ₦4,280,000 (100 %) | ₦282,567 | 100 | 4,796 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| fly with a balance | 4242 | greedy | `LEFT_SHOP_SOLD` | ₦3,125,422 (73 %) | ₦142,308 | 100 | 4,938 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| never invest, never pay | 99 | idle | `SEALED_DEBT` | ₦250,000 (6 %) | ₦0 | 0 | 0 | 1 | 0 | 1 (pass) | — | 0 | 7/7 |
+| no pharmacist, shelf the fakes | 11 | casual | `SEALED_COMPLIANCE` | ₦4,200,000 (100 %) | ₦6,351,887 | 90 | 3,368 | 5 | 0 | **2 (2nd seals)** | ✅ | 15 | 6/7 (sealed day 75) |
+
+The solvent runs' principal is ₦4,280,000, not the ₦4,200,000 they opened at: a run
+that stalls the day-30 collector card eats his ₦80,000 interest on day 45. Repaying
+*that* is what "100 %" means — the bot still clears the debt without touching cash
+reserves. `tests/season_bot.test.ts` asserts `debtRepaid === originalDebt` and that the
+bot reads the whole story spine (7 beats), because a proof of a season the player
+cannot play proves nothing.
 
 What each row actually exercises:
 

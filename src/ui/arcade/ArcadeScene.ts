@@ -18,6 +18,20 @@ export interface WalkableBounds {
   maxZ: number;
 }
 
+
+interface DayStop {
+  t: number; sun: number; sunI: number; ambI: number; hemiI: number; bg: number; lamp: number; hemi: number;
+}
+
+/** Five points of light across a trading day. Values tuned against the v4 palette. */
+const DAY_STOPS: readonly DayStop[] = [
+  { t: 0.0, sun: 0xffb877, sunI: 1.05, ambI: 0.26, hemiI: 0.34, bg: 0x0e1412, lamp: 2.0, hemi: 0x8fa6c8 },
+  { t: 0.22, sun: 0xffd9a4, sunI: 2.05, ambI: 0.34, hemiI: 0.50, bg: 0x131b17, lamp: 1.2, hemi: 0xb9d3e8 },
+  { t: 0.55, sun: 0xfff3de, sunI: 2.55, ambI: 0.40, hemiI: 0.60, bg: 0x151e19, lamp: 0.9, hemi: 0xcfe3f2 },
+  { t: 0.80, sun: 0xffa15a, sunI: 1.15, ambI: 0.26, hemiI: 0.34, bg: 0x121814, lamp: 2.2, hemi: 0xe8c9a8 },
+  { t: 1.0, sun: 0xff8542, sunI: 0.62, ambI: 0.20, hemiI: 0.26, bg: 0x0c1110, lamp: 2.9, hemi: 0xc8a88f },
+];
+
 export class ArcadeScene {
   public group: THREE.Group;
   public scene: THREE.Scene;
@@ -38,6 +52,13 @@ export class ArcadeScene {
    * Character shadows stay separate — they follow the player.
    */
   private staticShadows: Array<{ geo: THREE.PlaneGeometry; opacity: number }> = [];
+  /** Lights the day cycle moves. Refs, not names, because it touches them every frame. */
+  private sun!: THREE.DirectionalLight;
+  private ambient!: THREE.AmbientLight;
+  private hemi!: THREE.HemisphereLight;
+  private practicals: THREE.PointLight[] = [];
+  private dayT = -1;
+  private rainy = false;
 
   constructor() {
     this.group = new THREE.Group();
@@ -312,16 +333,72 @@ export class ArcadeScene {
     mat.needsUpdate = true;
   }
 
+
+  /**
+   * Walk the room through one opening day.
+   *
+   * `t` is progress through the day's quota, not wall-clock: the light follows the
+   * work, so the shop darkens exactly when the player has served the street. The
+   * sun's colour, height and azimuth all move — a colour shift with a fixed sun
+   * reads as a filter, not as evening.
+   */
+  public setDaylight(t: number, rainy = false): void {
+    const clamped = Math.min(1, Math.max(0, t));
+    // Quantise: this runs in the render loop and nothing but the transitions cares.
+    if (Math.abs(clamped - this.dayT) < 0.004 && rainy === this.rainy) return;
+    this.dayT = clamped;
+    this.rainy = rainy;
+
+    // dawn -> morning -> noon -> gold hour -> dusk
+    const keys = DAY_STOPS;
+    let a = keys[0];
+    let b = keys[keys.length - 1];
+    for (let i = 0; i < keys.length - 1; i++) {
+      if (clamped >= keys[i].t && clamped <= keys[i + 1].t) {
+        a = keys[i];
+        b = keys[i + 1];
+        break;
+      }
+    }
+    const span = b.t - a.t || 1;
+    const k = (clamped - a.t) / span;
+
+    const sunColor = new THREE.Color(a.sun).lerp(new THREE.Color(b.sun), k);
+    const wet = rainy ? 0.55 : 1;
+    this.sun.color.copy(sunColor);
+    this.sun.intensity = THREE.MathUtils.lerp(a.sunI, b.sunI, k) * wet;
+
+    // The sun's DIRECTION stays fixed on purpose. Moving a shadow-casting light
+    // re-renders the whole shadow map every frame, which on a phone is the most
+    // expensive thing in the scene and buys almost nothing at this camera angle.
+    // The colour and intensity carry the time of day instead.
+
+    this.ambient.intensity = THREE.MathUtils.lerp(a.ambI, b.ambI, k) * (rainy ? 0.9 : 1);
+    this.hemi.intensity = THREE.MathUtils.lerp(a.hemiI, b.hemiI, k) * wet;
+    this.hemi.color.lerpColors(new THREE.Color(0xbfd8ff), new THREE.Color(a.hemi), k * 0.5);
+
+    // The backdrop is a texture (kit/art installs it), not a colour: copying a
+    // Colour into it destroys its source and wedges the renderer. The room's own
+    // lights carry the hour; the painted backdrop stays as painted.
+
+    // Practicals come up as the daylight goes: the counter pendant and the cold
+    // bay are what the room looks like after six.
+    const lampBoost = THREE.MathUtils.lerp(a.lamp, b.lamp, k) + (rainy ? 0.35 : 0);
+    for (const light of this.practicals) light.intensity = light.userData.baseIntensity * lampBoost;
+  }
+
   private buildLighting(): void {
     const setup = LIGHTS[artVersion()];
 
     // Ambient fill lifts contrast; v2 drops it because the environment map now
     // supplies the fill that flat ambient used to fake.
     const ambient = new THREE.AmbientLight(setup.ambient.color, setup.ambient.intensity);
+    this.ambient = ambient;
     this.group.add(ambient);
 
     // Primary sun cutting crisp isometric shadows
     const sun = new THREE.DirectionalLight(setup.sun.color, setup.sun.intensity);
+    this.sun = sun;
     sun.position.set(12.0, 22.0, 14.0);
     const shadows = quality().shadows;
     sun.castShadow = shadows;
@@ -341,6 +418,7 @@ export class ArcadeScene {
     // Spec 2.2: HemisphereLight - Sky ambient fill and warm terrazzo floor bounce
     const hemi = new THREE.HemisphereLight(setup.hemisphere.sky, setup.hemisphere.ground, setup.hemisphere.intensity);
     hemi.position.set(0, 20.0, 0);
+    this.hemi = hemi;
     this.group.add(hemi);
 
     if (setup.counterSpot) {
@@ -348,6 +426,8 @@ export class ArcadeScene {
       // Pendant over the counter: the lamp hangs from the implied ceiling, not from
       // the old 3.8 m height that only worked in a 4.5 m room.
       counterSpot.position.set(COUNTER.x, 2.55, COUNTER.z);
+      counterSpot.userData.baseIntensity = counterSpot.intensity;
+      this.practicals.push(counterSpot);
       this.group.add(counterSpot);
     }
 
@@ -364,6 +444,8 @@ export class ArcadeScene {
       );
       fridgeGlow.name = 'pharm-fridge-light';
       fridgeGlow.position.set(cold ? cold.x : 3.2, 1.8, cold ? cold.z : 0.6);
+      fridgeGlow.userData.baseIntensity = fridgeGlow.intensity;
+      this.practicals.push(fridgeGlow);
       this.group.add(fridgeGlow);
     }
   }
