@@ -135,6 +135,38 @@ What this says:
 Not yet measured: a real Android GPU, thermal throttle after 5 minutes, and Safari on
 iPhone. Those remain the open performance questions.
 
+## 2026-11-30, after the draw-call trim — the budget holds on both tiers
+
+Same harness, same profile (`360×800` DPR2, 6× CPU throttle, `quality=low|high`), run
+against the merged build `cc25038`.
+
+| Metric | Budget | Low tier | High tier |
+|---|---|---|---|
+| Draw calls / frame | < 120 | **76 max, 72.5 avg** | **115 max, 107.4 avg** |
+| Triangles | — | 32,326 max | 62,264 max |
+| Frame time p50 @6× | 33 ms | 66.6 ms | 83.2 ms |
+| Frame time p95 | — | 133.4 ms | 149.9 ms |
+
+The trims that got there are unglamorous and additive: colour families folded into one
+draw each, the four shelf category plates and the four ground-contact quads instanced,
+the printed poster faces depth-offset so they stop z-fighting into separate passes.
+A live scene at 360×800 with two customers now reports **100 meshes for 99 draws** —
+the dressing added objects without adding draws, which was the whole point of the bucket
+merge.
+
+**Where the next 30 draws are:** a character rig is nine meshes, so a full queue of six
+plus the player is 63 of them. Props are no longer the problem — characters are. The next
+perf pass is instancing character parts across the crowd (one draw per body part for
+everyone), not another prop merge. The device box measured 142–153 draws on the previous
+build; that number needs re-running after this merge before anyone claims a phone result.
+
+**A warning for whoever measures next:** four stale `vite preview` servers were still
+listening on 4173–4178 from old worktrees. Measuring against 4173 reported 102 draws and
+a missing `#pharm-hours` element on a build that no longer existed — the server was
+serving a different worktree's `dist`. Always confirm the served bundle hash matches the
+one `npm run build` just printed, or measure on a port nobody else has used.
+
+
 
 ## Re-running
 

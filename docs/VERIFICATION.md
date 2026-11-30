@@ -880,4 +880,38 @@ itself healthy on device: 186 customers, day rollover, restock, zero console err
   `layout.ts` (dock 0,-6.5 vs 0,-3.4), so its reach check was testing points that are not
   zones. It now reads `zoneManager.zones` from the running app.
 
+## 2026-11-30, fourth pass — the budget, the crowd, and the hours control
+
+Three branches merged (`fc0d73a`, `69278b8`, `cc25038`), all three children reported as
+stalled and all three had committed their work first. Merged tree: `npx tsc --noEmit`
+clean, **403/403 tests in 43 files**, `npm run build` clean (`index-CMnX0OrC.js`
+367.35 kB / gzip 113.41, CSS 0.48 kB), `hud_fit.mjs` **PASS — 6 viewports, 36 rects, no
+overlap, no clipped control** (was 30 rects; the hours row is the six new ones).
+
+- **`feat/drawcall-trim`** (`75c3ed1`, four commits) — colour families folded into one
+  draw each, shelf category plates and ground-contact quads instanced, poster faces
+  depth-offset. Measured on the merged build: **low tier 72.5 avg / 76 max draw calls,
+  high tier 107.4 / 115** — both inside the 120 budget, down from 155 max earlier today.
+  Triangles 31.5k low / 60.5k high.
+- **`feat/crowd-polish`** (`ea68e53`) — the runner now reads: indigo shirt 3.31:1 against
+  the floor (was 1.73:1 cream), a dark folder cover 3.37:1 (was 1.01:1), the tie 3.42:1
+  against the shirt. The patience bar grew to 5.4 CSS px with a cream keyline, because the
+  measured failure was the track vanishing against a dark shelf at **1.03:1**; inside the
+  frame the same spot is 10.4:1 and the track reads 9.9:1 against its own frame. The most
+  urgent customer's frame pulses between cream and brick at ~1 Hz; the pointer still means
+  "you are next". Bar cost went 2 → 3 quads per person (16 → 92 quads total), inside the
+  same draw.
+- **`feat/hours-ui`** (`9d57ba2`) — a one-tap HOURS row in the bottom band with the sim's
+  own numbers per mode, an unstaffed-late warning, and 6 new rects in the layout gate.
+  131 new tests.
+
+Two process notes worth keeping:
+
+- All three children were cancelled for "no progress" and all three had already committed.
+  Verify the worktree before believing the status field.
+- The first measurement of this merge read 102 draws and a missing `#pharm-hours` on a
+  port held by a **stale preview server from an old worktree**, i.e. a different build. The
+  numbers above come from a fresh port whose served bundle hash matches `dist`.
+
+
 

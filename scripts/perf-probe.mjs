@@ -35,7 +35,8 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
 const quality = process.env.QUALITY ?? 'low';
-await page.goto(`http://127.0.0.1:4173/?mode=arcade&debug=1&quality=${quality}`, { waitUntil: 'domcontentloaded' });
+const base = process.env.PHARM_URL ?? 'http://127.0.0.1:4173/';
+await page.goto(`${base}?mode=arcade&debug=1&quality=${quality}`, { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(4000);
 
 // Fresh run so the measurement is comparable between builds.
