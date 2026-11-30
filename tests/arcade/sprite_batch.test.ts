@@ -130,8 +130,12 @@ describe('sprite batch', () => {
     expect(batch.meshCount).toBeLessThanOrEqual(2);
     const meshes = batch.group.children.filter((child) => (child as THREE.Mesh).isMesh);
     expect(meshes).toHaveLength(2);
-    // 6 quads x 2 triangles x 3 indices.
-    expect(batch.mesh.geometry.drawRange.count).toBe(36);
+    // The patience bars, the next-in-line pointer and the serving ring live in the
+    // same geometry as the bodies, so one draw covers the whole crowd and its HUD.
+    // The range is the fixed buffer (bodies + overlays), not six quads.
+    expect(batch.mesh.geometry.drawRange.count).toBe(batch.indexCount);
+    expect(batch.mesh.geometry.drawRange.count).toBe(456);
+    expect(batch.overlayQuadCount).toBe(60);
   });
 
   it('configures the sprite material as alpha-tested opaque geometry', () => {
@@ -190,7 +194,15 @@ describe('sprite batch', () => {
     batch.sync([customers[1]]);
     batch.update(camera());
     expect(batch.quadCount).toBe(1);
-    expect(batch.mesh.geometry.drawRange.count).toBe(6);
+    // The buffer is fixed: the dropped body's quad is collapsed, not shortened out
+    // of the draw range, because the bars and ring share the same draw.
+    expect(batch.mesh.geometry.drawRange.count).toBe(batch.indexCount);
+    const positions = batch.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (let v = 4; v < 8; v++) {
+      expect(positions.getX(v)).toBe(0);
+      expect(positions.getY(v)).toBe(0);
+      expect(positions.getZ(v)).toBe(0);
+    }
   });
 
   it('wires ?art=sprites into the queue without touching queue behaviour', () => {

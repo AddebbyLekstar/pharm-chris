@@ -197,6 +197,17 @@ function buildTorso(look: CharacterLook, body: THREE.Group, parts: string[], m: 
       part(body, 'pelvis', box(0.60, 0.22, 0.38), m.bottom, [0, 0.76, 0], parts);
       break;
     }
+    case 'shirt': {
+      // The office runner: collar, placket and tie, the same three marks the SVG
+      // uses, so the rig path does not turn him back into a tee.
+      part(body, 'torso', box(0.68, 0.86, 0.42), m.top, [0, 1.05, 0], parts);
+      part(body, 'shirt-placket', box(0.05, 0.72, 0.03), m.accent, [0, 1.02, 0.225], parts);
+      part(body, 'shirt-tie', box(0.10, 0.42, 0.04), m.bottom, [0, 0.96, 0.24], parts);
+      part(body, 'shirt-collar-l', box(0.20, 0.08, 0.06), m.accent, [-0.13, 1.45, 0.20], parts, [0, 0, 0.5]);
+      part(body, 'shirt-collar-r', box(0.20, 0.08, 0.06), m.accent, [0.13, 1.45, 0.20], parts, [0, 0, -0.5]);
+      part(body, 'pelvis', box(0.60, 0.22, 0.38), m.bottom, [0, 0.76, 0], parts);
+      break;
+    }
     case 'tee':
     default: {
       part(body, 'torso', box(0.68, 0.86, 0.42), m.top, [0, 1.05, 0], parts);

@@ -17,12 +17,16 @@ import { DESPAWN_Z, EXIT_Z } from '../../src/ui/arcade/layout';
 describe('customer despawn', () => {
   let queue: ArcadeCustomerQueue;
   let baseline: number;
+  let initialCustomers: number;
 
   beforeEach(() => {
     const engine = new PharmChrisEngine();
     const shelves = new PharmacyShelves3D(engine.getAllProducts());
     queue = new ArcadeCustomerQueue({ engine, shelves, maxQueue: 5, autoSpawn: false });
-    baseline = queue.group.children.length; // initialSpawn = 2
+    // initialSpawn = 2 customers, plus the batch layer that now always rides with
+    // the queue (bodies in sprite mode, patience bars over rigs otherwise).
+    baseline = queue.group.children.length;
+    initialCustomers = queue.queueLength;
   });
 
   it('walks leaving customers past the despawn line, not onto it', () => {
@@ -40,7 +44,7 @@ describe('customer despawn', () => {
     for (let i = 0; i < 120; i++) queue.update(0.1); // 12 s of walking
 
     expect(queue.group.children.length).toBe(baseline);
-    expect(queue.queueLength).toBe(baseline); // the untouched initial customers remain
+    expect(queue.queueLength).toBe(initialCustomers); // the untouched initial customers remain
   });
 
   it('despawns on the timeout even if a customer never moves', () => {

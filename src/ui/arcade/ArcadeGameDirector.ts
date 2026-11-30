@@ -139,6 +139,8 @@ export class ArcadeGameDirector {
       maxQueue: 6,
       initialSpawn: 0,
       autoSpawn: false,
+      // The crowd reads the economy's fuse; it never runs its own patience clock.
+      run: this.run,
     });
     this.scene.group.add(this.customerQueue.group);
 

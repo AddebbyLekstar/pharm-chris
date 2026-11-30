@@ -4,10 +4,21 @@ import { mergeRigVertexColors } from './kit/rigMerge';
 import { buildCharacterRig, type CharacterRig } from './kit/characterRig';
 import { customerLook, type CharacterLook } from './kit/look';
 import { customerArtMode } from './kit/spriteBatch';
-import { Customer } from '../../sim/types';
+import { Customer, type CustomerArchetypeId } from '../../sim/types';
 import { ArcadeScene } from './ArcadeScene';
 
 export type CustomerState = 'walking' | 'queued' | 'serving' | 'leaving';
+
+/** Seconds of fuse left when the sprite starts telegraphing the walk-out. */
+export const WALKOUT_TELEGRAPH_SECONDS = 1.2;
+
+export interface CustomerSpawnOptions {
+  /** Who this is, from the economy. Decides the silhouette and the props. */
+  archetype?: CustomerArchetypeId | null;
+  /** Live fuse, straight from the economy's queue entry. */
+  patience?: number;
+  patienceMax?: number;
+}
 
 /**
  * A customer in the queue.
@@ -32,6 +43,18 @@ export class ArcadeCustomer {
   /** The person this customer is, derived deterministically from their id. */
   public readonly look: CharacterLook;
   public readonly rig: CharacterRig;
+  /** Which of the four the economy rolled. `null` for the authored story cast. */
+  public readonly archetype: CustomerArchetypeId | null;
+  /**
+   * Live patience, mirrored from the economy every frame. The sim owns the fuse;
+   * the crowd only reads it, so the bar can never disagree with a walk-out.
+   */
+  public patience: number;
+  public patienceMax: number;
+  /** True in the last 1.2 s: the sprite turns its shoulder and the bar goes brick. */
+  public walkOutSoon: boolean = false;
+  /** Set once this customer has been seen in the economy's queue. */
+  public linkedToRun: boolean = false;
   /**
    * True when `?art=sprites` owns the body. The rig is still built — the walk
    * cycle, the look and the bubble all read from it — but it is not attached, so
@@ -48,16 +71,20 @@ export class ArcadeCustomer {
   private contactShadow?: THREE.Mesh;
   private bubbleMesh?: THREE.Mesh;
 
-  constructor(data: Customer, slotIndex: number = 0) {
+  constructor(data: Customer, slotIndex: number = 0, options: CustomerSpawnOptions = {}) {
     this.data = data;
     this.slotIndex = slotIndex;
     this.isStoryCustomer = this.checkIfStory(data.id);
+    this.archetype = options.archetype ?? null;
+    this.patienceMax = Math.max(0, options.patienceMax ?? data.patienceMax ?? 0);
+    this.patience = Math.max(0, options.patience ?? this.patienceMax);
+    this.walkOutSoon = this.patienceMax > 0 && this.patience <= WALKOUT_TELEGRAPH_SECONDS;
 
     this.mesh = new THREE.Group();
     // Spawn at street entrance doorway (z = 8.5)
     this.mesh.position.set(0, 0, 8.5);
 
-    this.look = customerLook(data);
+    this.look = customerLook(data, this.archetype);
     this.rendersAsSprite = customerArtMode() === 'sprites';
     this.rig = buildCharacterRig(this.look);
     // In sprite mode the batch owns the body; the rig stays off the graph.
@@ -86,6 +113,35 @@ export class ArcadeCustomer {
 
   public get position(): THREE.Vector3 {
     return this.mesh.position;
+  }
+
+  /** 0 (about to walk) to 1 (just arrived). Zero when the sim sent no fuse. */
+  public get patienceRatio(): number {
+    if (this.patienceMax <= 0) return 0;
+    return Math.max(0, Math.min(1, this.patience / this.patienceMax));
+  }
+
+  /**
+   * Mirror the economy's fuse. Called from the queue's update with the value from
+   * `StoreRun.queue`, so the sprite is never guessing from a local timer.
+   */
+  public setPatience(patience: number, max: number = this.patienceMax): void {
+    this.patienceMax = Math.max(0, max);
+    const ceiling = this.patienceMax > 0 ? this.patienceMax : Number.POSITIVE_INFINITY;
+    this.patience = Math.max(0, Math.min(ceiling, patience));
+    this.walkOutSoon = this.patienceMax > 0 && this.patience <= WALKOUT_TELEGRAPH_SECONDS;
+  }
+
+  /** 0 (just started turning) to 1 (walking out now) across the 1.2 s fuse. */
+  public get walkOutProgress(): number {
+    if (!this.walkOutSoon || this.patienceMax <= 0) return 0;
+    const left = Math.max(0, Math.min(WALKOUT_TELEGRAPH_SECONDS, this.patience));
+    return 1 - left / WALKOUT_TELEGRAPH_SECONDS;
+  }
+
+  /** The economy has this id in its queue; from now on its absence means lost. */
+  public noteInRun(): void {
+    this.linkedToRun = true;
   }
 
   private checkIfStory(id: string): boolean {
