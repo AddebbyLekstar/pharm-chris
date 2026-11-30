@@ -203,17 +203,26 @@ function torsoPaths(
 
   switch (outfit) {
     case 'shirt':
-      // Office shirt: collar, placket and tie. The tie is the one dark vertical in
-      // an otherwise light torso, which is what a runner reads as at 50 px.
+      // Office runner: collar, placket and tie.
+      //
+      // This torso used to be whatever the palette rolled, and a third of the runners
+      // came out in cream — the same value as the terracotta floor and the sage wall,
+      // so the body dissolved at 40 px and the tie was the only thing left. The
+      // archetype now pins a cool indigo shirt (3.3:1 against the floor, 2.6:1 against
+      // the wall) and widens the tie to 7 units of warm ochre (3.4:1 against the
+      // shirt). The collar is cream, not a lighter shirt tone: at 40 px a pale V at the
+      // neck plus a bright vertical below it is the whole "shirt and tie" read.
       return `
         <path d="M19 46 h26 c3 0 4 2 4 4 l1 32 c0 2 -2 4 -4 4 h-26 c-2 0 -4 -2 -4 -4 l1 -32 c0 -2 1 -4 4 -4 z" fill="${topFill}" stroke="${INK}" stroke-width="1.3"/>
         <path d="M32 46 h13 c3 0 4 2 4 4 l1 32 c0 2 -2 4 -4 4 h-14 z" fill="${shadowFill}"/>
-        <path d="M32 50 v33" stroke="${shade(top, 0.34)}" stroke-width="1"/>
+        <path d="M32 50 v33" stroke="${shade(top, 0.42)}" stroke-width="1"/>
         <path d="M25.6 46 l6.4 7.4 l6.4 -7.4" fill="none" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>
-        <path d="M25.6 46 l5.2 2.4 l-1.6 3.6 l-4.4 -4 z" fill="${lighten(top, 0.28)}" stroke="${INK}" stroke-width="0.8"/>
-        <path d="M38.4 46 l-5.2 2.4 l1.6 3.6 l4.4 -4 z" fill="${lighten(top, 0.28)}" stroke="${INK}" stroke-width="0.8"/>
-        <path d="M32 53.6 l-2.5 2.6 l2.5 16.4 l2.5 -16.4 z" fill="${hex(0x2b3444)}" stroke="${INK}" stroke-width="0.8" stroke-linejoin="round"/>
-        <path d="M39.6 60 h6.4 v6.4 h-6.4 z" fill="none" stroke="${shade(top, 0.34)}" stroke-width="1"/>
+        <path d="M25.6 46 l5.2 2.4 l-1.6 3.6 l-4.4 -4 z" fill="${hex(0xe8dcc4)}" stroke="${INK}" stroke-width="0.8"/>
+        <path d="M38.4 46 l-5.2 2.4 l1.6 3.6 l4.4 -4 z" fill="${hex(0xe8dcc4)}" stroke="${INK}" stroke-width="0.8"/>
+        <path d="M32 52.2 l-3.4 2.8 l3.4 5.9 l3.4 -5.9 z" fill="${hex(accent)}" stroke="${INK}" stroke-width="0.9" stroke-linejoin="round"/>
+        <path d="M32 60 l-4.1 3.4 l4.1 21.6 l4.1 -21.6 z" fill="${hex(accent)}" stroke="${INK}" stroke-width="1" stroke-linejoin="round"/>
+        <path d="M32 62 v19" stroke="${lighten(accent, 0.4)}" stroke-width="0.8" opacity="0.6"/>
+        <path d="M39.6 60 h6.4 v6.4 h-6.4 z" fill="none" stroke="${shade(top, 0.42)}" stroke-width="1"/>
         <path d="M40.4 60.8 h4.8" stroke="${hex(accent)}" stroke-width="1.1"/>`;
     case 'agbada':
       return `
@@ -345,26 +354,41 @@ function backpackStraps(look: CharacterLook): string {
 
 /** A manila folder, held across the chest at a slight angle. */
 function folderProp(look: CharacterLook): string {
-  const paper = hex(0xe8dcc4);
+  // Dark leather cover with cream papers, not the tan-on-tan it used to be: the old
+  // folder measured 1.01:1 against the terracotta floor, i.e. a small tan block that
+  // vanished whenever he stood in front of the floor rather than a shelf. The cover is
+  // now 3.4:1 against the floor, the paper 6.4:1 against the cover, and the whole
+  // shape is 27 x 23 authoring units so the corner clears his right silhouette.
+  const paper = hex(0xf2e6cf);
+  const cover = hex(0x6b4a2f);
   return `
-    <g data-part="folder" transform="rotate(-12 48 76)">
-      <rect x="36" y="65" width="27" height="19" rx="1.4" fill="${hex(0xc9a25e)}" stroke="${INK}" stroke-width="1.4"/>
-      <rect x="57" y="62.2" width="7" height="3.2" rx="1" fill="${hex(0xc9a25e)}" stroke="${INK}" stroke-width="1"/>
-      <path d="M36 70 h27" stroke="${shade(0xc9a25e, 0.32)}" stroke-width="1.2"/>
-      <path d="M40 74 h17 M40 77.6 h13" stroke="${paper}" stroke-width="1.8" opacity="0.9"/>
+    <g data-part="folder" transform="rotate(-14 46 75)">
+      <rect x="34.6" y="57.6" width="21.4" height="10.4" rx="1" fill="${paper}" stroke="${INK}" stroke-width="0.9"/>
+      <path d="M37.2 60.4 h13.6 M37.2 63 h10.4" stroke="${shade(0xe8dcc4, 0.28)}" stroke-width="0.9"/>
+      <rect x="33" y="63.2" width="27" height="23" rx="1.2" fill="${cover}" stroke="${INK}" stroke-width="1.6"/>
+      <path d="M33 69.4 h27" stroke="${shade(0x6b4a2f, 0.32)}" stroke-width="1.4"/>
+      <rect x="52.4" y="60.8" width="7.6" height="3.4" rx="1" fill="${cover}" stroke="${INK}" stroke-width="1"/>
+      <rect x="35.8" y="73" width="11.6" height="7.6" rx="0.8" fill="${paper}" stroke="${INK}" stroke-width="0.8"/>
+      <path d="M37.6 75.4 h7.6 M37.6 77.4 h5.4" stroke="${shade(0xe8dcc4, 0.3)}" stroke-width="0.7"/>
+      <path d="M33.4 84.6 h26" stroke="${shade(0x6b4a2f, 0.4)}" stroke-width="1.1" opacity="0.8"/>
     </g>
-    <ellipse cx="37.5" cy="84.5" rx="3.4" ry="3.2" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="1"/>`;
+    <ellipse cx="33.6" cy="86.2" rx="3.6" ry="3.4" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="1"/>`;
 }
 
 /** A phone in a raised hand, screen lit: the waiting-student tell. */
 function phoneProp(look: CharacterLook): string {
+  // Held out to the side, not against the chest. The old phone sat at x 36-47, inside
+  // the torso silhouette, so at 40 px it read as a pale patch on his shirt. Out at
+  // x 46-58 it clears the shoulder line and the bright screen reads against the wall.
   return `
     <g data-part="phone">
-      <path d="M50 82 q-1 -5 -4 -8" fill="none" stroke="${hex(look.skin)}" stroke-width="3.6" stroke-linecap="round"/>
-      <rect x="36" y="51.5" width="11" height="17.5" rx="1.8" fill="${INK}" stroke="${INK}" stroke-width="0.9"/>
-      <rect x="37.4" y="53.2" width="8.2" height="13.6" rx="0.8" fill="${hex(0xbfe6f2)}" stroke="${WHITE}" stroke-width="0.5"/>
-      <path d="M38.6 56 h5.8 M38.6 58.6 h4.4 M38.6 61.2 h5.2" stroke="${WHITE}" stroke-width="0.9" opacity="0.85"/>
-      <ellipse cx="41.5" cy="72.5" rx="3.6" ry="3.5" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="0.9"/>
+      <path d="M50 82 q-1 -4.6 -4 -7.6" fill="none" stroke="${hex(look.skin)}" stroke-width="3.6" stroke-linecap="round"/>
+      <g transform="rotate(-8 52 60)">
+        <rect x="46" y="50" width="12" height="18.6" rx="2" fill="${INK}" stroke="${INK}" stroke-width="1"/>
+        <rect x="47.6" y="51.8" width="8.8" height="14.8" rx="0.9" fill="${hex(0xeafcff)}" stroke="${WHITE}" stroke-width="0.5"/>
+        <path d="M48.8 55 h6.2 M48.8 57.8 h4.8 M48.8 60.6 h5.6" stroke="${hex(0x8fb8c4)}" stroke-width="0.9" opacity="0.9"/>
+      </g>
+      <ellipse cx="45.4" cy="71.6" rx="3.5" ry="3.4" fill="${hex(look.skin)}" stroke="${INK}" stroke-width="0.9"/>
     </g>`;
 }
 

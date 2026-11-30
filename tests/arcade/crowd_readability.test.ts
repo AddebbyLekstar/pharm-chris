@@ -33,6 +33,21 @@ const lookFor = (archetype: CustomerArchetypeId, id = `cust_${archetype}_probe`)
 
 const ARCHETYPES: CustomerArchetypeId[] = ['student', 'mama', 'runner', 'aunty'];
 
+/** WCAG relative luminance of a 0xRRGGBB colour, for "does this read against that". */
+const luminance = (color: number): number => {
+  const channel = (shift: number): number => {
+    const v = ((color >> shift) & 0xff) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+};
+
+const contrast = (a: number, b: number): number => {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
 const camera = (): THREE.PerspectiveCamera => {
   const cam = new THREE.PerspectiveCamera(32, 390 / 844, 0.1, 100);
   cam.position.set(8, 12, 13);
@@ -85,6 +100,29 @@ describe('archetype silhouettes', () => {
     // The four silhouettes are distinct on the thing the atlas keys on.
     const keys = new Set([student, mama, runner, aunty].map(lookKey));
     expect(keys.size).toBe(4);
+  });
+
+  it('keeps the runner above the floor and wall at 40 px', () => {
+    // The crowd is seen at 40-60 px against two backgrounds: the terracotta floor and
+    // the sage wall. A third of the old runner palettes rolled cream, which is 1.7:1
+    // against the floor — the torso dissolved and only the tie floated. The runner is
+    // pinned to an indigo shirt so both backdrops stay separable, and the tie is warm
+    // enough to read against it.
+    const FLOOR = 0xc9a184;
+    const WALL = 0x8a9a7b;
+    const runner = lookFor('runner');
+    expect(contrast(runner.top, FLOOR)).toBeGreaterThan(3);
+    expect(contrast(runner.top, WALL)).toBeGreaterThan(2.4);
+    expect(contrast(runner.accent, runner.top)).toBeGreaterThan(3);
+
+    // The folder is the silhouette break on the right. Cover and paper must survive as
+    // two values, not one tan block on a tan floor.
+    const svg = characterSprite(runner, { width: 128 }).svg;
+    expect(svg).toContain('data-part="folder"');
+    expect(svg).toContain('#6b4a2f');
+    expect(svg).toContain('#f2e6cf');
+    expect(contrast(0x6b4a2f, FLOOR)).toBeGreaterThan(3);
+    expect(contrast(0xf2e6cf, 0x6b4a2f)).toBeGreaterThan(4);
   });
 
   it('draws the props into the same SVG, so they cost no extra draw', () => {
