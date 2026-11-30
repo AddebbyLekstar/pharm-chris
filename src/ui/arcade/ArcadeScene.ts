@@ -4,7 +4,7 @@ import { LIGHTS, artVersion, bakeContactAO } from './art';
 import { textures } from './textures';
 import { WALKABLE, ROOM, SHOP_W, SHOP_D, COUNTER, SHELF_BAYS, boundsFor, type Rect } from './layout';
 import { buildRoomShell } from './kit/roomShell';
-import { buildDressing, placementsFor } from './kit/props';
+import { applyClockHour, buildDressing, clockHourForDay, placementsFor } from './kit/props';
 import { buildDockMarkings } from './kit/dockMarkings';
 import { buildExpansion } from './kit/expansion';
 import { chamferBox } from './kit/geometry';
@@ -277,6 +277,9 @@ export class ArcadeScene {
     }
     this.dressing = buildDressing(placementsFor(this.level));
     this.group.add(this.dressing);
+    // Set the hands before the first daylight tick: a new shell at 8am should
+    // already read eight o'clock rather than twelve.
+    applyClockHour(this.dressing, clockHourForDay(this.dayT < 0 ? 0 : this.dayT));
   }
 
   /** Street and kerb outside the doorway, sized to the current frontage. */
@@ -303,9 +306,57 @@ export class ArcadeScene {
     this.group.add(street);
     this.street = street;
 
-    const curb = new THREE.Mesh(chamferBox(width + 6, 0.08, 0.3, 0.02), new THREE.MeshStandardMaterial({ color: 0x828784, roughness: 0.6 }));
+    // Kerb, gutter line, joints, a drain and one broken stone, merged into the
+    // single mesh the art pass tints. The street used to stop at a bare chamfered
+    // bar; at the bottom of a portrait frame that bar is the only horizontal line
+    // on screen, so it has to carry the road rather than just mark it.
+    //
+    // Shading is per-vertex, not per-material: one material is the whole point of
+    // the merge, so the gutter is darker by multiplying its own vertices instead
+    // of asking for a second mesh.
+    const pieces: THREE.BufferGeometry[] = [];
+    const piece = (geo: THREE.BufferGeometry, shade: number, lx: number, ly: number, lz: number, rotY = 0): void => {
+      const count = geo.getAttribute('position').count;
+      const colors = new Float32Array(count * 3).fill(shade);
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      const m = new THREE.Matrix4().makeRotationY(rotY);
+      m.setPosition(lx, ly, lz);
+      geo.applyMatrix4(m);
+      pieces.push(geo);
+    };
+
+    piece(chamferBox(width + 6, 0.08, 0.3, 0.02), 1, 0, 0, 0);
+    // Gutter channel on the shop side: a recessed floor with a lip, so the kerb
+    // has a shadow line under it instead of meeting the street on a hard edge.
+    piece(chamferBox(width + 6, 0.03, 0.17, 0.01), 0.4, 0, -0.036, -0.2);
+    piece(chamferBox(width + 6, 0.05, 0.035, 0.008), 0.78, 0, -0.012, -0.12);
+    // Precast joints every 0.9 m. Twelve grooves are cheaper than a texture and
+    // survive minification, where a 2 px seam would not.
+    const joints = Math.max(6, Math.round((width + 6) / 0.9));
+    for (let i = 1; i < joints; i++) {
+      const x = -(width + 6) / 2 + (i / joints) * (width + 6);
+      piece(chamferBox(0.024, 0.09, 0.315, 0.004), 0.5, x, 0, 0);
+    }
+    // Storm drain: a dark plate with slots, set into the gutter run.
+    const drainX = -width * 0.18;
+    piece(chamferBox(0.54, 0.022, 0.17, 0.006), 0.24, drainX, -0.03, -0.2);
+    for (let i = 0; i < 6; i++) {
+      piece(chamferBox(0.038, 0.03, 0.15, 0.004), 0.1, drainX - 0.2 + i * 0.08, -0.028, -0.2);
+    }
+    // One kerb stone has been reversed into and never replaced.
+    const brokenX = width * 0.28;
+    piece(chamferBox(0.38, 0.062, 0.3, 0.02), 0.82, brokenX, -0.014, 0.004);
+    piece(chamferBox(0.11, 0.05, 0.11, 0.012), 0.66, brokenX + 0.14, 0.045, 0.13, 0.4);
+
+    const curbGeo = mergeGeometries(pieces, false) ?? pieces[0];
+    if (curbGeo !== pieces[0]) for (const geo of pieces) geo.dispose();
+    const curb = new THREE.Mesh(
+      curbGeo,
+      new THREE.MeshStandardMaterial({ color: 0x828784, roughness: 0.6, vertexColors: true })
+    );
     curb.name = 'pharm-curb';
     curb.position.set(centerX, 0.02, this.room.maxZ + 0.6);
+    curb.receiveShadow = true;
     this.group.add(curb);
     this.curb = curb;
   }
@@ -385,6 +436,10 @@ export class ArcadeScene {
     // bay are what the room looks like after six.
     const lampBoost = THREE.MathUtils.lerp(a.lamp, b.lamp, k) + (rainy ? 0.35 : 0);
     for (const light of this.practicals) light.intensity = light.userData.baseIntensity * lampBoost;
+
+    // The wall clock keeps the shop's hour, not the player's: 8am at the door, 9pm
+    // when the day's quota is served. Six vertices of work per tick.
+    if (this.dressing) applyClockHour(this.dressing, clockHourForDay(clamped));
   }
 
   private buildLighting(): void {

@@ -677,6 +677,47 @@ export function posterAtlas(): THREE.CanvasTexture {
     grain(ox, oy);
   }
 
+  // --- 5. Services board by the till ------------------------------------
+  {
+    const [ox, oy] = plate(5, '#f6f1e6');
+    ctx.fillStyle = '#1f4b3f';
+    ctx.fillRect(ox, oy, cellW, 46);
+    ctx.strokeStyle = '#b08a4a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox + 4, oy + 4, cellW - 8, 38);
+    centred('SERVICES', ox + cellW / 2, oy + 20, 700, 20, '#f6f1e6');
+    centred('WRITTEN PRICES · NO HAGGLING', ox + cellW / 2, oy + 35, 500, 8, '#c9d8cc');
+
+    // Five services with the price right-aligned against a rule, the way a
+    // hand-lettered board by the counter is actually laid out.
+    const rows: Array<[string, string]> = [
+      ['BP CHECK', '₦500'],
+      ['INJECTION', '₦1,000'],
+      ['WOUND DRESSING', '₦1,500'],
+      ['PREGNANCY TEST', '₦2,000'],
+      ['FULL COURSE', 'ASK'],
+    ];
+    rows.forEach(([label, price], i) => {
+      const y = oy + 74 + i * 29;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = font(600, 12);
+      ctx.fillStyle = '#3a2c22';
+      ctx.fillText(label, ox + 16, y, cellW - 66);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#8a4a2a';
+      ctx.font = font(700, 13);
+      ctx.fillText(price, ox + cellW - 16, y);
+      ruledRow(ox + 16, y + 11, cellW - 32, '#8a6a45');
+    });
+
+    // The red strip that stops the board reading as a menu: this is the till line.
+    ctx.fillStyle = '#c0453b';
+    ctx.fillRect(ox + 12, oy + 218, cellW - 24, 22);
+    centred('PAY AT THE TILL', ox + cellW / 2, oy + 229, 700, 11, '#f6f1e6');
+    grain(ox, oy);
+  }
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;

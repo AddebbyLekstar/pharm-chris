@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   DRESSING,
   NO_GO_CENTRES,
+  applyClockHour,
   blocksWalkable,
   buildDressing,
+  clockHourForDay,
   dressingDrawCalls,
   dressingTriangles,
   floorPlacements,
@@ -35,9 +37,9 @@ function insideRoomXZ(box: Aabb, pad = 0.001): boolean {
 }
 
 describe('shop dressing', () => {
-  it('has 31 authored placements with unique ids', () => {
-    expect(DRESSING).toHaveLength(31);
-    expect(new Set(DRESSING.map((p) => p.id)).size).toBe(31);
+  it('has 49 authored placements with unique ids', () => {
+    expect(DRESSING).toHaveLength(49);
+    expect(new Set(DRESSING.map((p) => p.id)).size).toBe(49);
   });
 
   it('keeps every floor prop clear of the walkable floor', () => {
@@ -155,10 +157,66 @@ describe('shop dressing', () => {
 
   it('merges into 17 draw calls at a small triangle count', () => {
     const group = buildDressing();
-    // 31 props; an unmerged kit would be 31+ meshes and 31+ draws. 17 is the
-    // material-bucket ceiling (six families, sixteen colour pairs, one atlas).
+    // 49 props; an unmerged kit would be 49+ meshes and 49+ draws. 17 is the
+    // material-bucket ceiling (six families, sixteen colour pairs, one atlas) and
+    // the second dressing pass had to fit under it rather than raise it: every new
+    // prop was authored to reuse an existing family/colour pair.
     expect(dressingDrawCalls(group)).toBeLessThanOrEqual(17);
-    expect(dressingTriangles(group)).toBeLessThan(14000);
+    // Budget raised from 14k when the prop count went 31 -> 49: 16k keeps the
+    // per-prop average where it was (~325 triangles) and still fails loudly if a
+    // future prop ships a high-segment cylinder by accident.
+    expect(dressingTriangles(group)).toBeLessThan(16000);
+  });
+
+  it('turns the wall clock hands without adding a mesh', () => {
+    const group = buildDressing();
+    const hands = group.userData.clockHands as Array<{
+      role: string;
+      mesh: { geometry: { getAttribute: (n: string) => { array: ArrayLike<number> } } };
+      start: number;
+      count: number;
+      rest: Float32Array;
+      pivot: { x: number; y: number };
+    }>;
+    expect(hands.map((h) => h.role).sort()).toEqual(['hour', 'minute']);
+    // The hands live inside a merged bucket; if they were their own meshes the
+    // draw-call ceiling above would already have caught it, so assert the range
+    // actually belongs to a bigger buffer.
+    for (const hand of hands) {
+      const total = hand.mesh.geometry.getAttribute('position').array.length / 3;
+      expect(total).toBeGreaterThan(hand.count * 4);
+      expect(hand.count).toBeGreaterThan(8);
+    }
+
+    // Quarter past three, so both hands have somewhere to go: at an exact hour
+    // the minute hand is correct to stay put.
+    const before = Float32Array.from(hands[1].rest);
+    applyClockHour(group, 3.25);
+    const pos = hands[1].mesh.geometry.getAttribute('position').array;
+    let moved = 0;
+    for (let i = 0; i < hands[1].count * 3; i++) {
+      if (Math.abs(pos[hands[1].start * 3 + i] - before[i]) > 1e-4) moved++;
+    }
+    expect(moved).toBeGreaterThan(hands[1].count);
+
+    // Every hand vertex has to stay on the dial: the minute hand reaches 0.215 m
+    // from the pin, so nothing may drift outside a 0.26 m radius of the pivot.
+    const { x: px, y: py } = hands[1].pivot;
+    for (let i = 0; i < hands[1].count; i++) {
+      const x = pos[(hands[1].start + i) * 3];
+      const y = pos[(hands[1].start + i) * 3 + 1];
+      expect(Math.hypot(x - px, y - py)).toBeLessThan(0.26);
+    }
+
+    // 8am at the door, 9pm at close, and the hands are back where they started at
+    // the end of the twelve-hour dial.
+    expect(clockHourForDay(0)).toBe(8);
+    expect(clockHourForDay(1)).toBe(21);
+    applyClockHour(group, 12);
+    const back = hands[1].mesh.geometry.getAttribute('position').array;
+    for (let i = 0; i < hands[1].count * 3; i++) {
+      expect(Math.abs(back[hands[1].start * 3 + i] - before[i])).toBeLessThan(0.02);
+    }
   });
 
   it('keeps the boot texture set under 20 MB', () => {
