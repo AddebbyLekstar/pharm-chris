@@ -272,6 +272,10 @@ export class ArcadeApp {
         onboarding: this.onboarding.currentStep,
         ended: this.run.ended,
         ending: this.run.state.ending ?? null,
+        // The hours decision is a run-state lever, so a probe can read it back
+        // after a tap without reaching into the HUD's DOM.
+        hours: this.run.tradingHours,
+        hoursWages: this.run.tradingHoursQuote.wageCost,
       }),
     };
   }
