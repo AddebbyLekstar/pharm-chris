@@ -308,13 +308,18 @@ const market = await page.evaluate(async () => {
   const banner = document.querySelector('#pharm-rush');
   return {
     day: run.day,
-    marketDay: run.state.rushActive,
-    open: banner.classList.contains('open'),
+    marketDay: run.marketDayActive === true || run.state.marketDay === run.day,
+    open: banner?.classList.contains('open') ?? false,
+    headline: banner?.querySelector('b')?.textContent?.trim() ?? '',
     text: banner.textContent.trim(),
     multiplier: run.revenueMultiplier,
   };
 });
-check('a market day announces itself', market.marketDay === true && market.open === true && /market day/i.test(market.text), `day ${market.day}: ${market.text}`);
+check(
+  'a market day announces itself as a market day, not as the evening rush',
+  market.marketDay === true && market.open === true && market.headline === 'MARKET DAY' && /market day/i.test(market.text),
+  `day ${market.day}: "${market.headline}" + ${market.text}`
+);
 check('a market day pays the bonus all day', market.multiplier > 1.1, `×${market.multiplier.toFixed(3)}`);
 await page.screenshot({ path: path.join(OUT, '04-market-day.png') });
 

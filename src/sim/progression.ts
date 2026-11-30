@@ -1158,6 +1158,15 @@ export class StoreRun {
     return this.quotaRushActive || this.s.rushActive;
   }
 
+  /**
+   * A market day: the whole day trades at the market multiplier, not just the
+   * 18-second evening window. Named separately from `rushWindowActive` because a
+   * market day does not raise the spawn rate — it raises the price of every sale.
+   */
+  public get marketDayActive(): boolean {
+    return this.s.rushActive;
+  }
+
   public get rushWindowRemaining(): number {
     return Math.max(0, this.rushWindowUntil - this.dayClock);
   }

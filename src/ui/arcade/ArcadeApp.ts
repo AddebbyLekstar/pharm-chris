@@ -110,9 +110,13 @@ export class ArcadeApp {
           }, { late: beat.day < this.run.day });
         },
         onRush: (seconds, reason) => {
+          // A market day is not an evening rush: both halves of the banner say so,
+          // and the sub-line carries the promise rather than repeating the name.
+          const market = reason === 'market_day';
           this.hud?.showRush(
             seconds,
-            reason === 'market_day' ? 'market day · +12% all day' : 'the street is coming · +12%'
+            market ? '+12% on every sale, all day' : 'the street is coming · +12%',
+            market ? 'MARKET DAY' : 'EVENING RUSH'
           );
         },
         onHour: (progress) => this.hud?.setHour(progress),

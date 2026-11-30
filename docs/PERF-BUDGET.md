@@ -89,11 +89,52 @@ matters, the lever is a distance-based cull on the far shelf bays, not a smaller
 - The 6× CPU throttle does not emulate Android's GPU or thermal throttling. Treat the
   frame-time rows as a relative signal (50 % faster p50 after the changes), not as
   device truth.
-- Draw-call **max** on the high tier (133) still exceeds 120 when the queue fills.
-  Low tier (the shipped phone path) is 85 max.
-- No texture atlas / batching pass yet: the scene is ~70 distinct meshes by design
+- Draw-call **max** on the high tier still exceeds 120 when the queue fills (see the
+  30 Nov section: 155 at 360×800, 190 on a market day at 390×844). Low tier — the
+  shipped phone path — stays under budget.
+- No texture atlas / batching pass yet: the scene is ~97 distinct meshes by design
   (procedural geometry, no art pipeline). A merge of the static environment would take
   another ~12 draws off if that becomes the constraint.
+
+## Re-measured 2026-11-30 (after story, stance, rush and the dressing pass)
+
+The table at the top of this document is the **2026-11-18** build. Every geometry number
+in it is now stale: the room gained dressing (props, shelves, carts, kerb) between then
+and now. Before quoting "76 draws / 2,408 triangles", read this.
+
+Harness: `scripts/perf-probe.mjs`, same 6× CPU throttle, this time on an Intel UHD 620
+(ANGLE/D3D11) rather than the sandbox GPU, so **frame times are not comparable to the
+2026-11-18 rows** — draw calls and triangles are hardware-independent and are.
+
+| Where | Draw calls (avg / max) | Triangles (avg / max) | p50 / p95 frame |
+|---|---|---|---|
+| 360×800 DPR2, low tier | 93.6 / 102 | 13,809 / 14,986 | 66.6 / 116.7 ms |
+| 360×800 DPR2, high tier | 144.9 / 155 | — | 50 / 199.9 ms |
+| 390×844 DPR3, low tier | 96.4 / 104 | — | 50 / 100 ms |
+| 390×844 DPR3, high tier | 147.2 / 157 | — | 50 / 399.8 ms, p5 2.5 fps |
+| Market day, 360 low | 97 → 106 max | — | — |
+| Market day, 390 high | 166 → 190 max | — | — |
+
+What this says:
+
+- **The low tier still fits the budget** (≤104 max against 120) with the dressing pass in
+  place: the new props merge into the existing buckets, so 18 new objects cost 0 meshes
+  (dressing pass measured 97 meshes before and after, buckets 16 → 16).
+- **Geometry grew 5.7×** (2,408 → 13,809 triangles avg). That is the room getting
+  dressed, and it is the number to watch: triangles are cheap on a real GPU and not free
+  on a Mali-G52.
+- **The three overlay layers cost nothing measurable.** Rush banner, market-day tint and
+  rain are DOM/CSS: 0 draws, 0 triangles, and with the 3D loop stopped each holds
+  16.7 ms p50 (one vsync) alone or stacked. Paired in-game deltas flip sign inside noise
+  (±5–15 ms, run-to-run drift up to 33 ms). The market day's real cost is the customers
+  its multiplier spawns — max draws 97 → 106 low, 166 → 190 high.
+- **High tier on a phone-shaped viewport is the weak spot**: 390×844 DPR3 with shadows
+  and AA janks to p95 399.8 ms when the queue fills. High tier is meant for tablets and
+  desktop; if a mid-range phone lands on it, the fix is the tier detector, not the scene.
+
+Not yet measured: a real Android GPU, thermal throttle after 5 minutes, and Safari on
+iPhone. Those remain the open performance questions.
+
 
 ## Re-running
 

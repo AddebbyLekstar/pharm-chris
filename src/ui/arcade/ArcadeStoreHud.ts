@@ -1028,8 +1028,10 @@ export class ArcadeStoreHud {
   }
 
   /** The evening rush banner. Auto-hides; the sim owns the window, not the HUD. */
-  public showRush(seconds: number, sub = 'the street is coming · +12%'): void {
+  public showRush(seconds: number, sub = 'the street is coming · +12%', headline = 'EVENING RUSH'): void {
     if (!this.rushEl) return;
+    const head = this.rushEl.querySelector('b');
+    if (head && head.textContent !== headline) head.textContent = headline;
     const label = this.rushEl.querySelector('#pharm-rush-sub');
     if (label) label.textContent = sub;
     this.rushEl.classList.add('open');

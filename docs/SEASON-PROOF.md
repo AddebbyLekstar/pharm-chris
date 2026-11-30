@@ -16,12 +16,12 @@ npx vitest run tests/season_bot.test.ts    # asserts it
 
 | Policy | Seed | Strategy | Ending | Debt repaid | Cash at day 90 | Trust | Served | Tier | Staff | Inspections | Raid | MAS | Story beats |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| play well, service the debt | 19980812 | greedy | `STAYED_SOLVENT` | ₦4,280,000 (100 %) | ₦113,103 | 100 | 4,880 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
-| reinvest, leave ₦1.1M outstanding | 19980812 | greedy | `STAYED_BARELY` | ₦3,131,089 (73 %) | ₦635,076 | 100 | 5,022 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
-| clear it, then fly | 4242 | greedy | `LEFT_SHOP_TO_SADE` | ₦4,280,000 (100 %) | ₦282,567 | 100 | 4,796 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
-| fly with a balance | 4242 | greedy | `LEFT_SHOP_SOLD` | ₦3,125,422 (73 %) | ₦142,308 | 100 | 4,938 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| play well, service the debt | 19980812 | greedy | `STAYED_SOLVENT` | ₦4,280,000 (100 %) | ₦820,903 | 100 | 5,470 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| reinvest, leave ₦1.05M outstanding | 19980812 | greedy | `STAYED_BARELY` | ₦3,231,368 (75 %) | ₦1,072,214 | 100 | 5,588 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| clear it, then fly | 4242 | greedy | `LEFT_SHOP_TO_SADE` | ₦4,280,000 (100 %) | ₦490,802 | 100 | 5,300 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
+| fly with a balance | 4242 | greedy | `LEFT_SHOP_SOLD` | ₦3,187,288 (74 %) | ₦112,276 | 100 | 5,446 | 5 | 2 | 1 (pass) | ✅ | 18 | 7/7 |
 | never invest, never pay | 99 | idle | `SEALED_DEBT` | ₦250,000 (6 %) | ₦0 | 0 | 0 | 1 | 0 | 1 (pass) | — | 0 | 7/7 |
-| no pharmacist, shelf the fakes | 11 | casual | `SEALED_COMPLIANCE` | ₦4,200,000 (100 %) | ₦6,351,887 | 90 | 3,368 | 5 | 0 | **2 (2nd seals)** | ✅ | 15 | 6/7 (sealed day 75) |
+| no pharmacist, shelf the fakes | 11 | casual | `SEALED_COMPLIANCE` | ₦4,200,000 (100 %) | ₦7,630,193 | 90 | 3,464 | 5 | 0 | **2 (2nd seals)** | ✅ | 15 | 6/7 (sealed day 75) |
 
 The solvent runs' principal is ₦4,280,000, not the ₦4,200,000 they opened at: a run
 that stalls the day-30 collector card eats his ₦80,000 interest on day 45. Repaying
@@ -29,6 +29,19 @@ that stalls the day-30 collector card eats his ₦80,000 interest on day 45. Rep
 reserves. `tests/season_bot.test.ts` asserts `debtRepaid === originalDebt` and that the
 bot reads the whole story spine (7 beats), because a proof of a season the player
 cannot play proves nothing.
+
+### After the archetypes (30 Nov)
+
+Customers are now four people — student, mama, runner, aunty — instead of one anonymous
+body, so the same 90 days yields more revenue per customer and about 12 % more served.
+The greedy run's end-cash went ₦113,103 → ₦820,903 and every ending still resolves. Do
+not read that as "tuned to be easier": sweeping the archetype value factors showed the
+bot flips trajectories at a **5 % revenue change** (at ×0.95 the solvent run ends with
+₦185k; at ×0.85 cash is ₦0 and nothing repays). The end-cash figure is a step function
+of where the bot's licence purchases land, not a dial — the honest reading is "a greedy
+bot still clears ₦4.28m with room to spare", and difficulty for a human player has to be
+judged by playing, not by this column.
+
 
 What each row actually exercises:
 

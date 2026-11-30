@@ -779,3 +779,58 @@ npm run build
 npx vite preview --port 3030 --strictPort &
 node scripts/story_pass.mjs
 ```
+
+## 2026-11-30, second pass — three parallel branches merged
+
+Three worktree branches landed on `main` off `d46ac56`; the fourth (perf baseline) was
+read-only. Verified on the merged tree, not on each child's word: `npx tsc --noEmit`
+clean, `npx vitest run` **368/368 in 40 files**, `npm run build` clean
+(`index-ClJFc3Z4.js` 325.65 kB / gzip 101.30, `three-InBrSFnA.js` 544.97 kB, CSS
+0.48 kB).
+
+### What each branch changed
+
+- **`feat/gameplay-archetypes`** (`a850a49`) — customers are four people instead of one
+  anonymous body: student, mama with kids, office runner, aunty with money. Each owns its
+  patience (8–26 s), basket size, value factor, price sensitivity and trust deltas in one
+  `CUSTOMER_ARCHETYPES` table; spawn weights turn over with the run clock; `customer_lost`
+  gained a `brand` reason for the aunty's empty-bay walkout; `DayStats` carries per-archetype
+  served/lost tallies and a queue mix the HUD can read. Save stays v2 with a merge path.
+- **`feat/dressing-fidelity`** (`90515ae`) — 18 new props and 6 upgrades (wall clock driven
+  by the run's hour, price board, wall damage, louvres, hand truck, open carton, tyre,
+  wash stand, wet-floor sign, broom, second fan, rebuilt kerb with a broken stone), all
+  merged into the existing geometry buckets. Draw calls unchanged (97 meshes, 16 buckets
+  before and after); triangles 13,800 → 23,245. Measured 57 % of pixels changed against the
+  baseline still, so this is not a no-op.
+- **`feat/phone-hud`** (`4906109`, recovered after its child stalled mid-report) — the
+  bottom strip became one `.hud-bottom` grid, so hint / stance / INVEST cannot intersect by
+  construction; safe-area insets became four variables; every control is ≥44×44; the
+  drawer body and the ledger scroll instead of clipping; landscape left-aligns the chip
+  band. Its own gate `scripts/hud_fit.mjs` passes **6 viewports / 30 rects / no overlap /
+  no clipped control**, including 320×568 and a simulated 47/34 px notch.
+
+### Defects the gate found, and what happened to them
+
+1. **The market-day banner said "EVENING RUSHmarket day · +12% all day"** — the headline
+   was static markup and only the sub-line was written (`showRush`). Now `showRush` takes a
+   headline; a market day reads `MARKET DAY` / `+12% on every sale, all day`, and the
+   browser check asserts the `b` element, not a regex over the whole banner (which is how
+   the earlier 29/29 pass missed it).
+2. **`docs/PERF-BUDGET.md` was 12 days stale** — it still claimed 76 draws / 2,408
+   triangles on low tier. Re-measured: 93.6 avg / 102 max draws, 13,809 triangles. Low tier
+   still fits the ≤120 budget; geometry grew 5.7×. Documented with the caveat that the host
+   GPU changed, so frame times are not comparable across rows.
+3. **High tier on a phone-shaped viewport janks** — 390×844 DPR3, shadows + AA: p95 399.8
+   ms, p5 2.5 fps with a full queue. Not fixed; recorded as the next performance item, with
+   the note that the fix belongs in the tier detector.
+4. **The liveness check in `scripts/story_pass.mjs` flaked under load** (0.66 fps paused vs
+   3.66 unpaused while four builds saturated the machine). Re-run on an idle box: **29/29**.
+
+### Balance after the archetypes
+
+Greedy end-cash went ₦113,103 → ₦820,903 and served 4,880 → 5,470; all six endings still
+resolve. A sweep of the archetype value factors showed the bot flips trajectory at a 5 %
+revenue change (×0.95 → ₦185k solvent; ×0.85 → nothing repays), so end-cash is a step
+function of licence purchase timing, not a difficulty dial. Details in
+`docs/SEASON-PROOF.md`.
+
