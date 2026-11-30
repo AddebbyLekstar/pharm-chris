@@ -23,14 +23,11 @@ const CDP = arg('--cdp', 'http://127.0.0.1:9222');
 const URL_BASE = arg('--url', 'http://localhost:4173/');
 const OUT = arg('--out', '/data/home/check-out');
 
-const ZONES = [
-  ['dock', 0, -6.5],
-  ['shelf_antimalarial', -4.5, -4.5],
-  ['shelf_analgesic', -4.5, 0.5],
-  ['shelf_antibiotic', 4.5, -4.5],
-  ['shelf_cold_chain', 4.5, 0.5],
-  ['counter_cashier', 0, 0.2],
-];
+// Zones are read from the running app at reach-check time, not hard-coded here:
+// the old literal list drifted away from layout.ts (dock was -6.5 in the script,
+// -3.4 in the game) and the gate then reported unreachable zones that had simply
+// moved. Declared here so the loop below can fill it once the page is connected.
+let ZONES = null;
 const MIN_PLAYER_PX = 38;
 
 fs.mkdirSync(OUT, { recursive: true });
@@ -179,6 +176,15 @@ const playerPx = await evaluate(`(() => {
 })()`);
 
 const reach = [];
+if (!ZONES) {
+  ZONES = await evaluate(
+    "window.pharmChris.director.zoneManager.zones.map((z) => [z.id, z.x, z.z])"
+  );
+}
+if (!Array.isArray(ZONES) || ZONES.length === 0) {
+  console.error('no zones exposed by the app — cannot check reach');
+  process.exit(1);
+}
 for (const [id, x, z] of ZONES) {
   const res = await evaluate(`(async () => {
     const d = window.pharmChris.director;
@@ -205,7 +211,10 @@ for (const [id, x, z] of ZONES) {
 }
 
 // Real-device perf: no synthetic CPU throttle, whatever the device gives.
-await evaluate("window.pharmChris.director.player.position.set(0, 0, -6.5)");
+// Stand at the dock (read from the app, not a stale constant) so the draw call
+// sample includes the props and stock the player is actually looking at.
+const dockZone = ZONES.find(([id]) => /dock/i.test(id)) ?? ZONES[0];
+await evaluate(`window.pharmChris.director.player.position.set(${dockZone[1]}, 0, ${dockZone[2]})`);
 await sleep(800);
 const perf = [];
 for (let i = 0; i < 4; i++) {

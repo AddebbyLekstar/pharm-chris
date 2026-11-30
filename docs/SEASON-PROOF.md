@@ -42,6 +42,28 @@ of where the bot's licence purchases land, not a dial — the honest reading is 
 bot still clears ₦4.28m with room to spare", and difficulty for a human player has to be
 judged by playing, not by this column.
 
+### After trading hours (same day, second mechanics change)
+
+The bot now picks hours by policy (`auto`): greedy trades late once a cashier is hired,
+casual stays standard, idle opens early. All six labels still resolve.
+
+| Policy | Ending | Debt repaid | Cash at day 90 | Served |
+|---|---|---|---|---|
+| greedy * | `STAYED_SOLVENT` | ₦4,280,000 (100 %) | ₦1,093,888 | 5,536 |
+| greedy, bank the rest | `STAYED_BARELY` | ₦3,231,368 (73 %) | ₦1,101,585 | 5,634 |
+| greedy, clear then go | `LEFT_SHOP_TO_SADE` | ₦4,280,000 (100 %) | ₦859,752 | 5,510 |
+| greedy, go with a balance | `LEFT_SHOP_SOLD` | ₦3,187,288 (72 %) | ₦977,880 | 5,628 |
+| idle | `SEALED_DEBT` | ₦250,000 (6 %) | ₦0 | 0 |
+| casual, no pharmacist | `SEALED_COMPLIANCE` | ₦4,200,000 (100 %) | ₦7,630,193 | 3,464 |
+
+Two mechanics changes in one day moved the greedy end-cash ₦113k → ₦821k → ₦1.09M
+without a dedicated tuning pass. That is the honest state of the economy: every ending
+is still reachable and the debt still gets paid, but the margin has roughly decupled in
+a day and nobody has played it. The next difficulty decision should be made from a
+playtest, not from another bot column — see the sweep note above for why the column
+cannot be tuned directly.
+
+
 
 What each row actually exercises:
 

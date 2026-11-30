@@ -834,3 +834,50 @@ revenue change (×0.95 → ₦185k solvent; ×0.85 → nothing repays), so end-c
 function of licence purchase timing, not a difficulty dial. Details in
 `docs/SEASON-PROOF.md`.
 
+## 2026-11-30, third pass — art, crowd, hours, and the Android box
+
+Three more worktree branches merged (`42c516e`, `ff6fb55`, `edc71e0`). Merged tree:
+`npx tsc --noEmit` clean, **392/392 tests in 41 files**, `npm run build` clean
+(`index-Dqa_wKze.js` 357.73 kB / gzip 110.59), `story_pass.mjs` **29/29** on an idle host,
+`hud_fit.mjs` **PASS — 6 viewports, 30 rects, no overlap, no clipped control**.
+
+- **`feat/lived-in-art`** (`2832b81`) — the room gets paper, wear and unpacked stock:
+  handwritten price lists and a chalkboard, packaging that varies inside a bay, scuff
+  patches and damp at the wall base, a chipped tile, conduits and sockets, a security
+  grille, a water dispenser, an open carton, warmer practical lighting. Still merged into
+  the existing buckets.
+- **`feat/crowd-readability`** (`1da0938`, recovered and committed by hand after its child
+  stalled before committing) — per-archetype silhouettes, a draining patience bar in the
+  same batched draw, the served customer marked on the floor, and a 1.2 s walk-out
+  telegraph. Rendered a scale sheet at 40/48/60/76 px: at 60 px all four read; at 40 px
+  aunty and the mama cluster carry and the runner is the weakest (pale shirt on a warm
+  background). Recorded, not fixed.
+- **`feat/trading-hours`** (`0a77c06`) — a per-day choice of `early` / `standard` / `late`
+  with a cost on every side: early is slower and cheaper on wages with a shorter rush;
+  late pays overtime, needs a cashier or eats 3 trust at close, and leaves a next-morning
+  patience cost. The evening premium shares one +12 % with the rush and market day
+  (OR, never multiplicative). 12 new tests.
+
+### The Android box, measured (not a phone)
+
+`hermesandroid2`: redroid Android 14-x86_64 container, System WebView 125, **software
+only** GPU (ANGLE → Vulkan → SwiftShader), panel forced to 15 Hz. 3.06 fps mean,
+p50 310 ms over 214 s of play; draw calls p50 142 / max 153, triangles 21,382. Gameplay
+itself healthy on device: 186 customers, day rollover, restock, zero console errors.
+
+- Draw calls at 142–153 sit **above** the 120 budget. This is the first device-shaped
+  build, and the number to fix before any phone claim.
+- Frame-time drift 1.8× inside one session, resetting on reload with draws flat, is
+  render-process degradation under SwiftShader, **not** demonstrated thermal throttling.
+  Nothing here says anything about Mali/Adreno.
+- The report's "customers never render" finding did not reproduce on this host: at
+  360×800 with the same build, customers draw with their patience bars once the camera is
+  at the counter. What the child saw is the camera trailing the player — the queue sits
+  off-frame when Chris is across the shop — plus a probe that ticked `run` directly,
+  which advances the sim without the view ever syncing. Recorded as unverified rather than
+  accepted.
+- `scripts/check-android.mjs` had **hard-coded zone coordinates** that no longer matched
+  `layout.ts` (dock 0,-6.5 vs 0,-3.4), so its reach check was testing points that are not
+  zones. It now reads `zoneManager.zones` from the running app.
+
+
