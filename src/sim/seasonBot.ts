@@ -1,6 +1,6 @@
 import { PharmChrisEngine } from './engine';
 import { EndgameOutcome, InspectionResult } from './types';
-import { EmployeeRole, LicenseTier, ShelfCategory, StoreRun } from './progression';
+import { EmployeeRole, LicenseTier, ShelfCategory, StoreRun, TradingHours } from './progression';
 
 /**
  * Deterministic season bot.
@@ -28,6 +28,12 @@ export interface SeasonPolicy {
   /** Buy higher licences when affordable. */
   buyLicenses: boolean;
   /**
+   * How the shop trades. 'auto' is the sensible policy for the strategy: a
+   * greedy shop with a cashier trades late for the after-work margin; a casual
+   * one keeps standard hours; an idle one opens early because it serves nobody.
+   */
+  tradingHours: TradingHours | 'auto';
+  /**
    * Debt the player deliberately leaves outstanding at the deadline (they spent
    * the cash on the shop instead). 0 means "clear as much as the till allows".
    */
@@ -44,6 +50,7 @@ export const DEFAULT_POLICY: SeasonPolicy = {
   debtServiceShare: 0.6,
   buyLicenses: true,
   targetDebtRemaining: 0,
+  tradingHours: 'auto',
 };
 
 export interface SeasonTrace {
@@ -64,6 +71,8 @@ export interface SeasonTrace {
   inspections: Array<{ day: number; defectType: string; fine: number; sealed: boolean }>;
   raid: { day: number; clues: number; debtRelief: number; cashReward: number } | null;
   masChecks: number;
+  /** Days traded under each hours choice, so the proof shows the policy played. */
+  hoursUsed: Record<TradingHours, number>;
   /** Story beats the run actually read, so the proof records the spine it played. */
   storySeen: string[];
   counterfeitsAccepted: number;
@@ -128,10 +137,21 @@ function invest(run: StoreRun, policy: SeasonPolicy): void {
   }
 }
 
+function chooseTradingHours(run: StoreRun, policy: SeasonPolicy): TradingHours {
+  if (policy.tradingHours !== 'auto') return policy.tradingHours;
+  // A cashier makes the late crowd servable; without one the owner is the whole
+  // counter and the overtime buys nothing. Casual keeps the default day; idle
+  // opens early because there is nobody to serve either way.
+  if (policy.strategy === 'greedy') return run.hasCashier ? 'late' : 'standard';
+  if (policy.strategy === 'idle') return 'early';
+  return 'standard';
+}
+
 export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
   const run = StoreRun.create({ seed: policy.seed });
   const engine = new PharmChrisEngine();
   run.setDebtServiceShare(policy.debtServiceShare);
+  const hoursUsed: Record<TradingHours, number> = { early: 0, standard: 0, late: 0 };
 
   const inspections: SeasonTrace['inspections'] = [];
   let raid: SeasonTrace['raid'] = null;
@@ -153,6 +173,9 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
   };
 
   while (!run.ended && run.day <= 90) {
+    const hours = chooseTradingHours(run, policy);
+    run.setTradingHours(hours);
+    hoursUsed[hours] += 1;
     const shiftClosed = playShift(run, policy.strategy);
 
     if (run.ended) break;
@@ -260,6 +283,7 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
     inspections,
     raid,
     masChecks,
+    hoursUsed,
     storySeen: [...run.storySeen],
     counterfeitsAccepted,
     counterfeitTrustDelta,
