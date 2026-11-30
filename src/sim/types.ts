@@ -1,5 +1,73 @@
 export type PaymentMethod = 'cash' | 'pos_transfer';
 
+/** The four physical shelf bays. Declared here so customer demand can name one. */
+export type ShelfCategory = 'analgesic' | 'antimalarial' | 'antibiotic' | 'cold_chain';
+
+/**
+ * Who walks in, and what that asks of the player.
+ *
+ * Each archetype is a different *read* of the queue, not a skin: the student
+ * counts her naira, the mama on her third errand has no time, the office runner
+ * pays to be out in thirty seconds, and the aunty with money will not accept a
+ * substitute brand. Patience, basket size, price tolerance, preferred bay and
+ * the trust the street charges when she leaves are all on the record.
+ */
+export type CustomerArchetypeId = 'student' | 'mama' | 'runner' | 'aunty';
+
+export interface CustomerArchetypeBase {
+  displayName: string;
+  /** One line the HUD can print beside the body, no formatting required. */
+  tell: string;
+  /** Seconds from arrival to walk-out before the cleaner/price stance move it. */
+  patienceSeconds: number;
+  basketMin: number;
+  basketMax: number;
+  /**
+   * Per-item price factor. Bulk buyers (mama, aunty) pay slightly less per item
+   * and take more of them; the office runner pays a convenience premium.
+   */
+  valueFactor: number;
+  /**
+   * How hard a premium counter pushes this customer out. 1 = the base premium
+   * walk-out chance, 0 = pays without asking, >1 = haggles with his feet.
+   */
+  priceSensitivity: number;
+  /** The bay this customer walks to first. Demand is biased toward it. */
+  preferredCategory: ShelfCategory;
+  /** Extra trust on a completed sale (on top of the run's sale gain and stance). */
+  saleTrust: number;
+  /** Trust lost when patience runs out. */
+  trustOnLost: number;
+  /** Trust lost when the bay is empty at the counter. */
+  trustOnOutOfStock: number;
+  /** Trust lost when a premium price sends them out. */
+  trustOnPriceWalkout: number;
+}
+
+export interface StudentArchetype extends CustomerArchetypeBase {
+  id: 'student';
+}
+
+export interface MamaArchetype extends CustomerArchetypeBase {
+  id: 'mama';
+}
+
+export interface OfficeRunnerArchetype extends CustomerArchetypeBase {
+  id: 'runner';
+}
+
+export interface AuntyArchetype extends CustomerArchetypeBase {
+  id: 'aunty';
+  /** She will not take the second brand: an empty bay is an insult, not a wait. */
+  requiresExactBrand: true;
+}
+
+export type CustomerArchetype =
+  | StudentArchetype
+  | MamaArchetype
+  | OfficeRunnerArchetype
+  | AuntyArchetype;
+
 export type CustomerMood = 'Patient' | 'Haggling' | 'Dramatic' | 'Hurried' | 'Desperate';
 
 export type Day1Phase =

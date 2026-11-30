@@ -1,8 +1,16 @@
 import rawProducts from '../content/products.json';
-import { Product } from './types';
+import {
+  AuntyArchetype,
+  CustomerArchetype,
+  CustomerArchetypeId,
+  Product,
+  ShelfCategory,
+} from './types';
 import { Mulberry32 } from './prng';
 import { evaluateEndgame } from './endgame';
 import { EndgameReport, GameState } from './types';
+
+export type { ShelfCategory } from './types';
 
 /**
  * StoreRun — the idle economy for the 3D arcade pharmacy.
@@ -21,8 +29,6 @@ import { STORY_BEATS, StoryBeat } from './story';
 
 export const PRODUCTS: Product[] = rawProducts as Product[];
 export const PRODUCTS_BY_ID = new Map<string, Product>(PRODUCTS.map((p) => [p.id, p]));
-
-export type ShelfCategory = 'analgesic' | 'antimalarial' | 'antibiotic' | 'cold_chain';
 
 export function shelfCategoryOf(product: Product): ShelfCategory {
   if (product.isColdChain) return 'cold_chain';
@@ -229,6 +235,8 @@ export const RUN_CONFIG = {
   baseCustomersPerDay: 28,
   baseShelfCapacity: 24,
   baseSpawnInterval: 6.0,
+  /** Wall-clock seconds a full trading day models, for the hour-of-day crowd mix. */
+  shiftSeconds: 180,
   minSpawnInterval: 1.6,
   startingShelfStock: 4,
   startingCarry: 5,
@@ -246,8 +254,6 @@ export const RUN_CONFIG = {
   /** An absence may not burn the whole season: at most this many shifts bank. */
   offlineMaxDays: 3,
   offlineCapSeconds: 8 * 3600,
-  /** Trust lost when a customer walks out because the shelf was empty. */
-  outOfStockTrustPenalty: 2,
   /** Trust gained per completed sale. */
   saleTrustGain: 1,
   /** How much of the arrival rate survives at zero trust (0.6 = 40% slower). */
@@ -280,6 +286,101 @@ export const RUN_CONFIG = {
   ultimatumDebtShare: 0.4,
 } as const;
 
+/**
+ * The four people who actually queue at a Lagos chemist. Data, not behaviour:
+ * every number below is read by the tick, the serve loop and the spawn roller,
+ * and the HUD can render `displayName` + `tell` without knowing the economy.
+ */
+export const CUSTOMER_ARCHETYPES: Record<CustomerArchetypeId, CustomerArchetype> = {
+  student: {
+    id: 'student',
+    displayName: 'Student',
+    tell: 'Small basket, counts every naira — an undercut wins her.',
+    patienceSeconds: 18,
+    basketMin: 1,
+    basketMax: 2,
+    valueFactor: 1,
+    // A student is the first to hear "premium" and the first to walk.
+    priceSensitivity: 2,
+    preferredCategory: 'analgesic',
+    saleTrust: 0,
+    trustOnLost: -1,
+    trustOnOutOfStock: -2,
+    trustOnPriceWalkout: -1,
+  },
+  mama: {
+    id: 'mama',
+    displayName: 'Mama with kids',
+    tell: 'Bulk basket, no time — she buys whatever is on the shelf.',
+    patienceSeconds: 12,
+    basketMin: 2,
+    basketMax: 3,
+    valueFactor: 0.7,
+    priceSensitivity: 1.4,
+    preferredCategory: 'antimalarial',
+    // She tells the other mothers when the shop did right by her children.
+    saleTrust: 1,
+    trustOnLost: -2,
+    trustOnOutOfStock: -3,
+    trustOnPriceWalkout: -2,
+  },
+  runner: {
+    id: 'runner',
+    displayName: 'Office runner',
+    tell: 'In and out — pays the premium, not a lecture.',
+    patienceSeconds: 8,
+    basketMin: 1,
+    basketMax: 1,
+    valueFactor: 1.08,
+    // Oga's errand does not include a price argument.
+    priceSensitivity: 0.1,
+    preferredCategory: 'analgesic',
+    saleTrust: 0,
+    // He is already late; a walk-out is a lost sale, not a grudge.
+    trustOnLost: 0,
+    trustOnOutOfStock: -3,
+    trustOnPriceWalkout: 0,
+  },
+  aunty: {
+    id: 'aunty',
+    displayName: 'Aunty with money',
+    tell: 'Knows her brand — if the bay is empty she walks immediately.',
+    patienceSeconds: 26,
+    basketMin: 3,
+    basketMax: 4,
+    valueFactor: 0.8,
+    priceSensitivity: 0.5,
+    preferredCategory: 'antibiotic',
+    saleTrust: 0,
+    trustOnLost: -3,
+    trustOnOutOfStock: -5,
+    trustOnPriceWalkout: -2,
+    requiresExactBrand: true,
+  },
+};
+
+export const ARCHETYPE_IDS: CustomerArchetypeId[] = ['student', 'mama', 'runner', 'aunty'];
+
+/** Fresh zeroed tally, so a save never shares a record with a previous run. */
+export function emptyArchetypeTally(): Record<CustomerArchetypeId, number> {
+  return { student: 0, mama: 0, runner: 0, aunty: 0 };
+}
+
+export type TimeOfDay = 'morning' | 'midday' | 'evening';
+
+/**
+ * Who the street sends, by the hour. This is the day's rhythm: the 10 a.m.
+ * queue is students between lectures; midday belongs to mothers doing the
+ * household run; from 3 p.m. the office runners and the aunties with money
+ * take over. Weights, not fixed slots, so the crowd is legible without being
+ * a script.
+ */
+export const ARCHETYPE_SPAWN_WEIGHTS: Record<TimeOfDay, Record<CustomerArchetypeId, number>> = {
+  morning: { student: 6, mama: 2, runner: 1, aunty: 1 },
+  midday: { student: 2, mama: 5, runner: 1, aunty: 2 },
+  evening: { student: 1, mama: 2, runner: 5, aunty: 3 },
+};
+
 export interface EmployeeState {
   count: number;
   morale: number;
@@ -301,6 +402,9 @@ export interface RunStats {
   debtRepaid: number;
   rushHours: number;
   counterfeitAccepted: number;
+  /** Served/lost split per archetype: the receipt for a day's crowd. */
+  archetypeServed: Record<CustomerArchetypeId, number>;
+  archetypeLost: Record<CustomerArchetypeId, number>;
 }
 
 export interface DayReport {
@@ -333,6 +437,15 @@ export interface QueuedCustomer {
   items: number;
   unitPrice: number;
   isVip: boolean;
+  /** Who this is, straight from CUSTOMER_ARCHETYPES. */
+  archetype: CustomerArchetypeId;
+  archetypeName: string;
+  /** One line the HUD prints so the queue reads without a legend. */
+  archetypeTell: string;
+  /** The bay this customer walks to first, before licence gaps redirect her. */
+  preferredCategory: ShelfCategory;
+  /** Her one brand; only the aunty refuses a substitute. */
+  brandProductId?: string;
 }
 
 export interface PendingCash {
@@ -399,11 +512,18 @@ export const PRICE_STANCE: Record<PriceStance, { label: string; blurb: string; r
   premium: { label: 'PREMIUM', blurb: '+18% · goodwill down', revenue: 1.18, trust: -1, patience: 0.85, walkout: 0.12 },
 };
 
+/**
+ * Why a customer left. `brand` is the aunty turning around at the door because
+ * her line is not on the bay; `stock` is the empty bay discovered at the counter;
+ * `patience` is the queue; `price` is the premium stance.
+ */
+export type CustomerLostReason = 'stock' | 'patience' | 'price' | 'brand';
+
 export type RunEvent =
   | { type: 'cash_dropped'; id: string; amount: number }
   | { type: 'customer_spawned'; customer: QueuedCustomer }
   | { type: 'customer_served'; customer: QueuedCustomer; revenue: number; productId: string }
-  | { type: 'customer_lost'; customer: QueuedCustomer; reason: 'stock' | 'patience' | 'price' }
+  | { type: 'customer_lost'; customer: QueuedCustomer; reason: CustomerLostReason }
   | { type: 'box_loaded'; productId: string; cost: number }
   | { type: 'shelf_stocked'; productId: string; category: ShelfCategory }
   | { type: 'day_ended'; report: DayReport }
@@ -491,6 +611,8 @@ export class StoreRun {
         debtRepaid: 0,
         rushHours: 0,
         counterfeitAccepted: 0,
+        archetypeServed: emptyArchetypeTally(),
+        archetypeLost: emptyArchetypeTally(),
       },
       dayLog: [],
       ended: false,
@@ -677,6 +799,67 @@ export class StoreRun {
     return Math.max(0.7, 1 + bonus);
   }
 
+  /**
+   * How far through the trading day the shop is. Served quota is the primary
+   * clock (the shift ends when the queue is served), and the wall clock covers
+   * a shop that is open but idle, so the crowd still turns over.
+   */
+  public get dayProgress(): number {
+    const quota = Math.max(1, this.s.dailyQuota);
+    const byQuota = this.s.servedToday / quota;
+    const byClock = this.dayClock / RUN_CONFIG.shiftSeconds;
+    return Math.min(1, Math.max(0, Math.max(byQuota, byClock)));
+  }
+
+  /** 9:00 at open, 21:00 at close. The HUD's `onHour` receives the 0..1 version of the same day. */
+  public get hourOfDay(): number {
+    return 9 + 12 * this.dayProgress;
+  }
+
+  /**
+   * The crowd's hour. The quota rush is treated as evening even when the street
+   * filled the quota early: the window is the after-work window, and the people
+   * who answer it should look like the after-work crowd.
+   */
+  public get timeOfDay(): TimeOfDay {
+    if (this.quotaRushActive) return 'evening';
+    const hour = this.hourOfDay;
+    if (hour < 11.5) return 'morning';
+    if (hour < 15) return 'midday';
+    return 'evening';
+  }
+
+  /** Spawn odds for the current hour, for a HUD that wants to explain the crowd. */
+  public get archetypeMix(): Readonly<Record<CustomerArchetypeId, number>> {
+    return ARCHETYPE_SPAWN_WEIGHTS[this.timeOfDay];
+  }
+
+  /**
+   * The queue as the player reads it: one row per archetype present, with the
+   * one-line tell and the shortest fuse in that group. This is the legible
+   * pressure signal — two runners means serve fast, an aunty means the bay is
+   * already too empty.
+   */
+  public get queueMix(): Array<{
+    archetype: CustomerArchetypeId;
+    displayName: string;
+    tell: string;
+    count: number;
+    soonestPatience: number;
+  }> {
+    return ARCHETYPE_IDS.flatMap((id) => {
+      const rows = this.s.queue.filter((c) => c.archetype === id);
+      if (!rows.length) return [];
+      return [{
+        archetype: id,
+        displayName: CUSTOMER_ARCHETYPES[id].displayName,
+        tell: CUSTOMER_ARCHETYPES[id].tell,
+        count: rows.length,
+        soonestPatience: Math.min(...rows.map((c) => c.patience)),
+      }];
+    });
+  }
+
   // ---------------------------------------------------------------- events
 
   public drainEvents(): RunEvent[] {
@@ -692,7 +875,7 @@ export class StoreRun {
   // ---------------------------------------------------------------- demand
 
   /** Cheap staples walk out ten times for every cold-chain vial. Demand is price-weighted. */
-  private pickWeighted(pool: Product[]): Product {
+  private pickWeighted(pool: Product[], preferred?: ShelfCategory): Product {
     if (!pool.length) return PRODUCTS[0];
     const weights = pool.map((prod) => {
       const base = Math.pow(1000 / Math.max(200, prod.baseRetail), 0.9);
@@ -700,7 +883,10 @@ export class StoreRun {
       // Stocking a line pulls its own customers in: cheaper staples still dominate,
       // but a licensed category is no longer a rounding error.
       const fever = this.feverActive && shelfCategoryOf(prod) === 'antimalarial' ? RUN_CONFIG.feverDemandMultiplier : 1;
-      return base * (1 + 0.45 * (tier - 1)) * fever;
+      // The archetype's preferred bay is where they walk first, not the only
+      // thing they will buy: the licence gap still fills the basket.
+      const preference = preferred && shelfCategoryOf(prod) === preferred ? 2.4 : 1;
+      return base * (1 + 0.45 * (tier - 1)) * fever * preference;
     });
     const total = weights.reduce((a, b) => a + b, 0);
     let roll = this.rng.next() * total;
@@ -711,16 +897,61 @@ export class StoreRun {
     return pool[pool.length - 1];
   }
 
+  /**
+   * The first walk-in of a fresh run is always the student with 18 seconds:
+   * the day-one tutorial promises that number, and a familiar face at the
+   * shutter is a better opening beat than a random aunty. Only the opening
+   * seconds of day one are reserved — after that the hour owns the crowd.
+   */
+  private rollArchetype(): CustomerArchetype {
+    const opening =
+      this.s.day === 1 &&
+      this.s.stats.customersServed === 0 &&
+      this.s.servedToday === 0 &&
+      this.s.queue.length === 0 &&
+      this.dayClock < RUN_CONFIG.baseSpawnInterval * 1.5;
+    if (opening) return CUSTOMER_ARCHETYPES.student;
+    const weights = this.archetypeMix;
+    const total = ARCHETYPE_IDS.reduce((sum, id) => sum + weights[id], 0);
+    let roll = this.rng.next() * total;
+    for (const id of ARCHETYPE_IDS) {
+      roll -= weights[id];
+      if (roll <= 0) return CUSTOMER_ARCHETYPES[id];
+    }
+    return CUSTOMER_ARCHETYPES.student;
+  }
+
+  /**
+   * Basket size for this archetype, widened by at most one item as the street
+   * grows loyal — never past the archetype's own ceiling, so a runner never
+   * turns into a bulk buyer because the shop is loved.
+   */
+  private rollBasketSize(a: CustomerArchetype): number {
+    const loyalty = Math.min(1, Math.max(0, this.basketMultiplier() - 1));
+    const drawn = a.basketMin + this.rng.next() * (a.basketMax - a.basketMin) + loyalty * 0.6;
+    return Math.max(1, Math.min(a.basketMax, Math.round(drawn)));
+  }
+
+  /** Data-driven brand loyalty: only the archetype that asks for it gets it. */
+  private needsExactBrand(a: CustomerArchetype): a is AuntyArchetype {
+    return 'requiresExactBrand' in a && a.requiresExactBrand;
+  }
+
   private nextCustomer(): QueuedCustomer {
+    const archetype = this.rollArchetype();
     const pool = this.licensedProducts;
-    const product = this.pickWeighted(pool);
+    // The aunty will not take the second brand: her line is the priciest licensed
+    // product in her bay, and an empty bay is handled by the spawner below.
+    const preferredPool = pool.filter((p) => shelfCategoryOf(p) === archetype.preferredCategory);
+    const product = this.needsExactBrand(archetype) && preferredPool.length
+      ? preferredPool.reduce((best, p) => (p.baseRetail > best.baseRetail ? p : best), preferredPool[0])
+      : this.pickWeighted(pool, archetype.preferredCategory);
     const [name, title] = CUSTOMER_NAMES[Math.floor(this.rng.next() * CUSTOMER_NAMES.length)];
     const trustFactor = 1 + (this.s.trust - 50) / 400; // 0.875 .. 1.125
-    const jitter = 0.9 + this.rng.next() * 0.2;
-    // A loyal shop sells the second and third item, and every item is paid for.
-    const basket = this.basketMultiplier() * jitter;
-    const items = Math.max(1, Math.min(2, Math.round(basket)));
-    const unitPrice = Math.round(product.baseRetail * trustFactor);
+    const items = this.rollBasketSize(archetype);
+    // Per-item price carries the archetype's buying power: bulk buyers pay a
+    // little less each and take more; the runner pays for the speed.
+    const unitPrice = Math.round(product.baseRetail * trustFactor * archetype.valueFactor);
     const revenue = unitPrice * items;
     const budget = Math.round(revenue * 1.15);
     const isVip = this.rng.next() < 0.08 && this.s.licenses.length >= 2;
@@ -730,14 +961,38 @@ export class StoreRun {
       title,
       productId: product.id,
       category: shelfCategoryOf(product),
-      patience: isVip ? 24 : 18,
-      patienceMax: isVip ? 24 : 18,
+      patience: archetype.patienceSeconds,
+      patienceMax: archetype.patienceSeconds,
       budget,
       revenue,
       items,
       unitPrice,
       isVip,
+      archetype: archetype.id,
+      archetypeName: archetype.displayName,
+      archetypeTell: archetype.tell,
+      preferredCategory: archetype.preferredCategory,
+      ...(archetype.id === 'aunty' ? { brandProductId: product.id } : {}),
     };
+  }
+
+  /**
+   * Put a spawned customer in the queue. The aunty with money does not join a
+   * queue to be told her brand finished: if her bay is empty she turns around
+   * at the door, and the street hears about it.
+   */
+  private admitCustomer(customer: QueuedCustomer): boolean {
+    const archetype = CUSTOMER_ARCHETYPES[customer.archetype];
+    if (this.needsExactBrand(archetype) && this.s.shelves[customer.category] <= 0) {
+      this.s.stats.customersLost += 1;
+      this.s.stats.archetypeLost[customer.archetype] += 1;
+      this.s.trust = Math.max(0, this.s.trust + archetype.trustOnOutOfStock);
+      this.emit({ type: 'customer_lost', customer, reason: 'brand' });
+      return false;
+    }
+    this.s.queue.push(customer);
+    this.emit({ type: 'customer_spawned', customer });
+    return true;
   }
 
   /** Public demand probe for the 3D spawner: who wants what, and will pay how much. */
@@ -941,8 +1196,7 @@ export class StoreRun {
       const room = 6 - this.s.queue.length;
       if (room > 0 && this.s.servedToday + this.s.queue.length < this.s.dailyQuota) {
         const customer = this.nextCustomer();
-        this.s.queue.push(customer);
-        this.emit({ type: 'customer_spawned', customer });
+        this.admitCustomer(customer);
       }
     }
 
@@ -961,7 +1215,11 @@ export class StoreRun {
       if (c.patience <= 0) {
         this.s.queue.splice(i, 1);
         this.s.stats.customersLost += 1;
-        this.s.trust = Math.max(0, this.s.trust - 1);
+        const archetype = CUSTOMER_ARCHETYPES[c.archetype] ?? CUSTOMER_ARCHETYPES.student;
+        this.s.stats.archetypeLost[c.archetype] = (this.s.stats.archetypeLost[c.archetype] ?? 0) + 1;
+        // The street charges different people different amounts of goodwill:
+        // a runner is simply gone, an aunty tells the whole compound.
+        this.s.trust = Math.max(0, this.s.trust + archetype.trustOnLost);
         this.emit({ type: 'customer_lost', customer: c, reason: 'patience' });
       }
     }
@@ -1083,22 +1341,27 @@ export class StoreRun {
     if (this.s.ended) return { ok: false, reason: 'none' };
     const front = this.s.queue[0];
     if (!front) return { ok: false, reason: 'none' };
+    const archetype = CUSTOMER_ARCHETYPES[front.archetype] ?? CUSTOMER_ARCHETYPES.student;
     const available = this.s.shelves[front.category];
     if (available <= 0) {
       this.s.queue.shift();
       this.s.stats.customersLost += 1;
-      this.s.trust = Math.max(0, this.s.trust - RUN_CONFIG.outOfStockTrustPenalty);
+      this.s.stats.archetypeLost[front.archetype] = (this.s.stats.archetypeLost[front.archetype] ?? 0) + 1;
+      this.s.trust = Math.max(0, this.s.trust + archetype.trustOnOutOfStock);
       this.emit({ type: 'customer_lost', customer: front, reason: 'stock' });
       return { ok: false, reason: 'stock' };
     }
 
     const stance = PRICE_STANCE[this.s.priceStance];
     // Premium has a cost the player pays in public: the customer who was only
-    // browsing hears the price and leaves, and the street hears about it.
-    if (stance.walkout > 0 && this.rng.next() < stance.walkout) {
+    // browsing hears the price and leaves, and the street hears about it. The
+    // chance is the archetype's, not a flat number — the runner does not care,
+    // the student was never going to pay it.
+    if (stance.walkout > 0 && this.rng.next() < stance.walkout * archetype.priceSensitivity) {
       this.s.queue.shift();
       this.s.stats.customersLost += 1;
-      this.s.trust = Math.max(0, this.s.trust - 2);
+      this.s.stats.archetypeLost[front.archetype] = (this.s.stats.archetypeLost[front.archetype] ?? 0) + 1;
+      this.s.trust = Math.max(0, this.s.trust + archetype.trustOnPriceWalkout);
       this.emit({ type: 'customer_lost', customer: front, reason: 'price' });
       return { ok: false, reason: 'price' };
     }
@@ -1110,8 +1373,9 @@ export class StoreRun {
     this.s.queue.shift();
     this.s.servedToday += 1;
     this.s.stats.customersServed += 1;
+    this.s.stats.archetypeServed[front.archetype] = (this.s.stats.archetypeServed[front.archetype] ?? 0) + 1;
     this.s.stats.revenue += revenue;
-    this.s.trust = Math.max(0, Math.min(100, this.s.trust + RUN_CONFIG.saleTrustGain + stance.trust));
+    this.s.trust = Math.max(0, Math.min(100, this.s.trust + RUN_CONFIG.saleTrustGain + stance.trust + archetype.saleTrust));
 
     if (viaStaff) {
       this.s.cash += revenue;
@@ -1597,6 +1861,38 @@ export class StoreRun {
 }
 
 /**
+ * Fill the archetype fields on a queued customer from a save written before
+ * archetypes existed. Old patience is kept (a customer mid-fuse stays mid-fuse);
+ * everything the HUD reads is filled in.
+ */
+export function normalizeQueuedCustomer(raw: Partial<QueuedCustomer>): QueuedCustomer {
+  const candidate = raw.archetype as CustomerArchetypeId | undefined;
+  const id: CustomerArchetypeId = candidate && ARCHETYPE_IDS.includes(candidate) ? candidate : 'student';
+  const archetype = CUSTOMER_ARCHETYPES[id];
+  const product = raw.productId ? PRODUCTS_BY_ID.get(raw.productId) : undefined;
+  const patienceMax = raw.patienceMax ?? archetype.patienceSeconds;
+  return {
+    id: raw.id ?? 'c_legacy',
+    name: raw.name ?? 'Walk-in',
+    title: raw.title ?? 'Customer',
+    productId: raw.productId ?? PRODUCTS[0].id,
+    category: raw.category ?? (product ? shelfCategoryOf(product) : archetype.preferredCategory),
+    patience: raw.patience ?? patienceMax,
+    patienceMax,
+    budget: raw.budget ?? 0,
+    revenue: raw.revenue ?? 0,
+    items: raw.items ?? 1,
+    unitPrice: raw.unitPrice ?? 0,
+    isVip: raw.isVip ?? false,
+    archetype: id,
+    archetypeName: raw.archetypeName ?? archetype.displayName,
+    archetypeTell: raw.archetypeTell ?? archetype.tell,
+    preferredCategory: raw.preferredCategory ?? archetype.preferredCategory,
+    ...(raw.brandProductId ? { brandProductId: raw.brandProductId } : {}),
+  };
+}
+
+/**
  * Migrates any historical save shape into the v2 snapshot.
  * v1 was the narrative GameState (saveVersion 1) with no store economy, so its
  * cash/debt/day carry over and everything else starts fresh. Unknown or
@@ -1616,7 +1912,15 @@ export function migrateToSnapshot(raw: Record<string, unknown>): RunSnapshot | n
       employees: { ...merged.employees, ...s.employees },
       upgrades: { ...merged.upgrades, ...s.upgrades },
       shelves: { ...merged.shelves, ...s.shelves },
-      stats: { ...merged.stats, ...(s.stats ?? {}) },
+      stats: {
+        ...merged.stats,
+        ...(s.stats ?? {}),
+        archetypeServed: { ...merged.stats.archetypeServed, ...(s.stats?.archetypeServed ?? {}) },
+        archetypeLost: { ...merged.stats.archetypeLost, ...(s.stats?.archetypeLost ?? {}) },
+      },
+      // A queue saved before archetypes existed still belongs to somebody: the
+      // entry keeps its product, patience and money, and gains a readable name.
+      queue: Array.isArray(s.queue) ? s.queue.map((c) => normalizeQueuedCustomer(c as Partial<QueuedCustomer>)) : merged.queue,
       dayLog: Array.isArray(s.dayLog) ? s.dayLog.slice(-120) : [],
       licenses: Array.isArray(s.licenses) && s.licenses.length ? s.licenses : [1],
       saveVersion: 2,
