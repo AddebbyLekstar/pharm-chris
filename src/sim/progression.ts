@@ -946,6 +946,10 @@ export class StoreRun {
     return 1 + this.s.upgrades.speed * UPGRADES.speed.effectPerLevel;
   }
 
+  public get dockRateMultiplier(): number {
+    return 1 + this.s.upgrades.dock_rate * UPGRADES.dock_rate.effectPerLevel;
+  }
+
   public get shelfCapacity(): number {
     return RUN_CONFIG.baseShelfCapacity + this.s.expansions * 10;
   }
@@ -2309,6 +2313,22 @@ export class StoreRun {
     this.s.playerDecision = decision;
     this.emit({ type: 'season_ended', report });
     return report;
+  }
+
+  /**
+   * Launches Inspector Danjuma's Apapa NAFDAC raid once the player has collected
+   * 3+ verified syndicate clues on Day 24+ (including late-earned 3rd clues).
+   */
+  public triggerLateAgencyRaid(): { ok: boolean; toDebt: number; toCash: number } {
+    if (this.s.ended || this.s.agencyRaidCompleted || this.s.clues < 3 || this.s.day < 24) {
+      return { ok: false, toDebt: 0, toCash: 0 };
+    }
+    this.s.storyFlags.agencySting = this.s.day;
+    this.s.agencyRaidCompleted = true;
+    const reward = this.applyAgencyReward(650000);
+    this.s.trust = Math.min(100, this.s.trust + 12);
+    this.s.storyFlags.priceWarShield = 1;
+    return { ok: true, ...reward };
   }
 
   /** Marks the Day 1 cold-open intro complete, optionally crediting an opening float. */

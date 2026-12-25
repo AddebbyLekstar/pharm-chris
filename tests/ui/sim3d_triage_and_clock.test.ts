@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { StoreRun, TRADING_HOURS } from '../../src/sim/progression';
 import { buildTriagePrompt } from '../../src/ui/sim3d/TriageDirector';
-import { formatLagosClock } from '../../src/ui/sim3d/Sim3DApp';
+import { computeDebtPace, formatLagosClock } from '../../src/ui/sim3d/Sim3DApp';
 
 function advanceUntilCustomer(run: StoreRun): void {
   for (let i = 0; i < 40 && run.queue.length === 0; i++) {
@@ -98,5 +98,40 @@ describe('Triage + StoreRun counter integration', () => {
     expect(okStock.ok).toBe(true);
     expect(run.state.carriedBoxes.length).toBe(0);
     expect(run.shelfLevels.analgesic).toBe(before + 1);
+  });
+
+  it('scales dockRateMultiplier & carryCapacity and triggers late NAFDAC raid once 3+ clues are earned', () => {
+    const run = StoreRun.create({ seed: 77, cash: 500_000 });
+    expect(run.dockRateMultiplier).toBe(1);
+    const carryBefore = run.carryCapacity;
+    expect(run.buyUpgrade('carry').ok).toBe(true);
+    expect(run.carryCapacity).toBeGreaterThan(carryBefore);
+    expect(run.buyUpgrade('dock_rate').ok).toBe(true);
+    expect(run.dockRateMultiplier).toBeGreaterThan(1);
+
+    // Late raid blocked before Day 24 or with <3 clues
+    expect(run.triggerLateAgencyRaid().ok).toBe(false);
+    (run.state as { day: number }).day = 25;
+    run.addClue(2);
+    expect(run.triggerLateAgencyRaid().ok).toBe(false);
+
+    // Once 3rd clue is earned on Day 24+, raid clears ₦650k debt + 12 Trust and cannot refire
+    run.addClue(1);
+    const debtBefore = run.debt;
+    const trustBefore = run.trust;
+    const raid = run.triggerLateAgencyRaid();
+    expect(raid.ok).toBe(true);
+    expect(raid.toDebt).toBe(650_000);
+    expect(run.debt).toBe(debtBefore - 650_000);
+    expect(run.trust).toBe(Math.min(100, trustBefore + 12));
+    expect(run.agencyRaidCompleted).toBe(true);
+    expect(run.triggerLateAgencyRaid().ok).toBe(false);
+  });
+
+  it('computes 30-day debt pace accurately across cleared, safe, on-pace, and behind states', () => {
+    expect(computeDebtPace({ day: 20, seasonLength: 30, debt: 0 }).status).toBe('cleared');
+    expect(computeDebtPace({ day: 20, seasonLength: 30, debt: 1_400_000 }).status).toBe('on_track_clear');
+    expect(computeDebtPace({ day: 10, seasonLength: 30, debt: 3_000_000 }).status).toBe('on_track_renegotiate');
+    expect(computeDebtPace({ day: 20, seasonLength: 30, debt: 3_900_000 }).status).toBe('behind');
   });
 });

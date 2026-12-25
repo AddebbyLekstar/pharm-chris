@@ -18,7 +18,8 @@ import {
   UpgradeId,
 } from '../../sim/progression';
 import { ACT_TITLES, StoryBeat, StorySpeaker, buildCasebook, isRainyDay } from '../../sim/story';
-import { clearSave, loadRun, saveRun, settleOffline } from '../../sim/save';
+import { clearSave, formatDuration, loadRun, OfflineResult, saveRun, settleOffline } from '../../sim/save';
+import { ORIGINAL_DEBT, RENEGOTIATE_THRESHOLD } from '../../sim/endgame';
 import { soundFx } from '../../audio/sfx';
 import { lagosMusic } from '../../audio/music';
 import { EndgameReport } from '../../sim/types';
@@ -49,8 +50,72 @@ import {
 } from './RegularsMemory';
 
 type CamMode = 'diorama' | 'closeup';
-type ShiftPhase = 'opening' | 'prep' | 'live';
+type ShiftPhase = 'title' | 'opening' | 'prep' | 'live';
 const DAY1_OPENING_TARGET = 6;
+
+export interface DebtPaceSummary {
+  repaidPct: number;
+  daysLeft: number;
+  neededPerDayToClear: number;
+  neededPerDayToRenegotiate: number;
+  status: 'cleared' | 'on_track_clear' | 'on_track_renegotiate' | 'behind';
+  label: string;
+}
+
+export function computeDebtPace(opts: {
+  day: number;
+  seasonLength: number;
+  debt: number;
+  originalDebt?: number;
+}): DebtPaceSummary {
+  const original = Math.max(1, opts.originalDebt ?? ORIGINAL_DEBT);
+  const debt = Math.max(0, opts.debt);
+  const repaidPct = Math.max(0, Math.min(100, Math.round(((original - debt) / original) * 100)));
+  const daysLeft = Math.max(1, opts.seasonLength - opts.day + 1);
+  const neededPerDayToClear = Math.ceil(debt / daysLeft);
+  const aboveRenegotiate = Math.max(0, debt - RENEGOTIATE_THRESHOLD);
+  const neededPerDayToRenegotiate = Math.ceil(aboveRenegotiate / daysLeft);
+
+  if (debt <= 0) {
+    return {
+      repaidPct: 100,
+      daysLeft,
+      neededPerDayToClear: 0,
+      neededPerDayToRenegotiate: 0,
+      status: 'cleared',
+      label: 'DEBT CLEARED IN FULL — AUNTIE’S SHOP IS YOURS!',
+    };
+  }
+  if (debt <= RENEGOTIATE_THRESHOLD) {
+    return {
+      repaidPct,
+      daysLeft,
+      neededPerDayToClear,
+      neededPerDayToRenegotiate: 0,
+      status: 'on_track_clear',
+      label: `SAFE FOR RENEGOTIATION · Need ~₦${neededPerDayToClear.toLocaleString('en-NG')}/day for 0 debt`,
+    };
+  }
+  const expectedClearedPct = Math.round((opts.day / Math.max(1, opts.seasonLength)) * 60);
+  if (repaidPct >= expectedClearedPct) {
+    return {
+      repaidPct,
+      daysLeft,
+      neededPerDayToClear,
+      neededPerDayToRenegotiate,
+      status: 'on_track_renegotiate',
+      label: `ON PACE · Need ~₦${neededPerDayToRenegotiate.toLocaleString('en-NG')}/day to pass ₦1.68M mark`,
+    };
+  }
+  return {
+    repaidPct,
+    daysLeft,
+    neededPerDayToClear,
+    neededPerDayToRenegotiate,
+    status: 'behind',
+    label: `BEHIND PACE · Need ~₦${neededPerDayToRenegotiate.toLocaleString('en-NG')}/day to avoid seizure`,
+  };
+}
 
 interface AutoTask {
   kind: 'restock' | 'serve' | 'generator';
@@ -109,12 +174,16 @@ export class Sim3DApp {
   private triageHost: HTMLElement;
   private prepHost: HTMLElement;
   private theatreHost: HTMLElement;
+  private titleHost: HTMLElement;
   private rackHost: HTMLElement;
   private popLayer: HTMLElement;
   private modalHost: HTMLElement;
 
   private camMode: CamMode = 'diorama';
-  private shiftPhase: ShiftPhase = 'live';
+  private shiftPhase: ShiftPhase = 'title';
+  private hasExistingSave = false;
+  private offlineSummary: OfflineResult | null = null;
+  private returnToPrepAfterModal = false;
   private keys: Record<string, boolean> = {};
   private moveGoal: { gx: number; gy: number } | null = null;
   private autoTask: AutoTask | null = null;
@@ -175,9 +244,16 @@ export class Sim3DApp {
   constructor(root: HTMLElement) {
     this.root = root;
     const loaded = loadRun();
+    this.hasExistingSave = Boolean(loaded.run);
     this.run = loaded.run ?? StoreRun.create();
     this.social = loaded.run ? loadSocialState() : createSocialState();
-    if (loaded.run && loaded.savedAt) settleOffline(this.run, loaded.savedAt);
+    if (loaded.run && loaded.savedAt) {
+      const off = settleOffline(this.run, loaded.savedAt);
+      if (off.earned > 0 || off.served > 0) {
+        this.offlineSummary = off;
+        saveRun(this.run);
+      }
+    }
     this.dayElapsedSec = Math.min(
       RUN_CONFIG.shiftSeconds * 0.9,
       (this.run.servedToday / Math.max(1, this.run.dailyQuota)) * RUN_CONFIG.shiftSeconds
@@ -209,6 +285,10 @@ export class Sim3DApp {
     this.theatreHost.className = 'story-theatre-host';
     wrapper.appendChild(this.theatreHost);
 
+    this.titleHost = document.createElement('div');
+    this.titleHost.className = 'title-overlay-host';
+    wrapper.appendChild(this.titleHost);
+
     this.modalHost = document.createElement('div');
     this.modalHost.className = 'sim-modal-host';
     wrapper.appendChild(this.modalHost);
@@ -220,14 +300,8 @@ export class Sim3DApp {
     this.paintHud();
     this.paintShelfRack();
 
-    // Start fresh Day 1 with the live Shop-Floor Cold Open; start fresh mornings in Shutter Prep
-    if (this.run.day === 1 && this.run.servedToday === 0 && !this.run.state.onboardingStep) {
-      this.enterOpeningScene();
-    } else if (this.run.servedToday === 0 && this.run.queue.length === 0) {
-      this.enterMorningPrep();
-    } else {
-      this.shiftPhase = 'live';
-    }
+    // Open with the atmospheric Title / Continue screen so audio unlocks cleanly on first click
+    this.showTitleOverlay();
 
     this.lastTs = performance.now();
     const loop = (ts: number) => {
@@ -317,7 +391,13 @@ export class Sim3DApp {
       this.unlockAudio();
       this.keys[e.code] = true;
       if (e.code === 'Escape' && !this.blockingModal) this.closeModal();
-      if (this.modalHost.classList.contains('open') || this.theatreHost.classList.contains('open')) return;
+      if (
+        this.modalHost.classList.contains('open') ||
+        this.theatreHost.classList.contains('open') ||
+        this.titleHost.classList.contains('open')
+      ) {
+        return;
+      }
 
       if (this.shiftPhase === 'prep' && (e.code === 'Space' || e.code === 'Enter')) {
         e.preventDefault();
@@ -466,7 +546,85 @@ export class Sim3DApp {
     this.openDayReport(report);
   }
 
-  // --------------------------------------------------- opening & morning prep
+  // --------------------------------------------------- title, opening & morning prep
+
+  private showTitleOverlay(): void {
+    this.shiftPhase = 'title';
+    this.clearPrepDock();
+    this.clearTriageDock();
+    const r = this.run;
+    const off = this.offlineSummary;
+    const canContinue = this.hasExistingSave && !r.ended && (r.day > 1 || r.servedToday > 0 || r.state.onboardingStep > 0);
+    const offlineBanner =
+      off && (off.earned > 0 || off.served > 0)
+        ? `<div class="title-offline-banner">
+             <b>WHILE YOU WERE AWAY (${formatDuration(off.seconds)})</b>
+             <span>Sade & staff served ${off.served} patient${off.served === 1 ? '' : 's'} and banked <b style="color:#34d399">+${money(off.earned)}</b>${off.capped ? ' (offline cap reached)' : ''}.</span>
+           </div>`
+        : '';
+
+    this.titleHost.innerHTML = `
+      <div class="title-card">
+        <div class="title-kicker">BODE THOMAS, SURULERE · LAGOS</div>
+        <h1 class="title-logo"><span>+</span> PHARM CHRIS</h1>
+        <p class="title-tagline">
+          Auntie Joke left you her pharmacy licence, a <b>₦4.2M ledger</b> owed to Chief Okonkwo,
+          and a <b>30-day UK NHS flight deadline</b>. Clear the debt, expose the Fifth Line counterfeit ring,
+          and decide your future.
+        </p>
+        ${offlineBanner}
+        ${
+          canContinue
+            ? `<div class="title-save-meta">
+                 <span>DAY <b>${r.day}/${RUN_CONFIG.seasonLength}</b></span>
+                 <span>CASH <b style="color:#34d399">${compact(r.cash)}</b></span>
+                 <span>DEBT <b style="color:#f87171">${compact(r.debt)}</b></span>
+                 <span>TRUST <b style="color:#38bdf8">${Math.round(r.trust)}</b></span>
+               </div>`
+            : ''
+        }
+        <div class="title-actions">
+          ${
+            canContinue
+              ? `<button type="button" class="bc-btn bc-btn--accent title-cta" id="title-continue">Continue Day ${r.day} Shift</button>
+                 <button type="button" class="bc-btn title-sec" id="title-new">Start New 30-Day Season</button>`
+              : `<button type="button" class="bc-btn bc-btn--accent title-cta" id="title-start">Open Auntie Joke’s Pharmacy (Day 1)</button>`
+          }
+        </div>
+      </div>
+    `;
+    this.titleHost.classList.add('open');
+    this.syncBottomVisibility();
+
+    this.titleHost.querySelector('#title-continue')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.dismissTitleAndResume();
+    });
+    this.titleHost.querySelector('#title-start')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.dismissTitleAndResume();
+    });
+    this.titleHost.querySelector('#title-new')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.titleHost.classList.remove('open');
+      this.titleHost.innerHTML = '';
+      this.startFreshRun();
+    });
+  }
+
+  private dismissTitleAndResume(): void {
+    this.titleHost.classList.remove('open');
+    this.titleHost.innerHTML = '';
+    if (this.run.day === 1 && this.run.servedToday === 0 && !this.run.state.onboardingStep) {
+      this.enterOpeningScene();
+    } else if (this.run.servedToday === 0 && this.run.queue.length === 0) {
+      this.enterMorningPrep();
+    } else {
+      this.shiftPhase = 'live';
+      this.syncBottomVisibility();
+      this.paintHud();
+    }
+  }
 
   private enterOpeningScene(): void {
     this.shiftPhase = 'opening';
@@ -588,6 +746,7 @@ export class Sim3DApp {
     const bottom = this.hudEl.querySelector('#bc-bottom') as HTMLElement | null;
     if (!bottom) return;
     const hide =
+      this.titleHost.classList.contains('open') ||
       this.prepHost.classList.contains('open') ||
       this.triageHost.classList.contains('open') ||
       this.theatreHost.classList.contains('open');
@@ -618,7 +777,7 @@ export class Sim3DApp {
       return;
     }
     soundFx.playDashWhoosh?.();
-    const maxCarry = Math.min(6, this.run.carryCapacity);
+    const maxCarry = this.run.carryCapacity;
     const haveForCat = this.carriedCountFor(cat);
     const shelfNeed = Math.max(0, this.run.shelfCapacity - (this.run.shelfLevels[cat] ?? 0));
     let targetCat: ShelfCategory = cat;
@@ -932,8 +1091,9 @@ export class Sim3DApp {
   // ------------------------------------------------------------------ main tick
 
   private tick(dt: number): void {
-    const theatreOpen = this.theatreHost.classList.contains('open');
-    if (!this.paused && !theatreOpen) {
+    const overlayOpen =
+      this.theatreHost.classList.contains('open') || this.titleHost.classList.contains('open');
+    if (!this.paused && !overlayOpen) {
       this.actionCooldown = Math.max(0, this.actionCooldown - dt);
       if (this.shiftPhase === 'live') {
         this.dayElapsedSec = Math.min(RUN_CONFIG.shiftSeconds, this.dayElapsedSec + dt);
@@ -1040,7 +1200,10 @@ export class Sim3DApp {
       this.handleZones();
 
       // 4. Story Theatre, Hands-On Counterfeit MAS Inspection, Human Fallout, Live Board Audits & Finale triggers
-      const noOverlay = !this.modalHost.classList.contains('open') && !this.theatreHost.classList.contains('open');
+      const noOverlay =
+        !this.modalHost.classList.contains('open') &&
+        !this.theatreHost.classList.contains('open') &&
+        !this.titleHost.classList.contains('open');
       if (noOverlay) {
         const beat = this.run.pendingStory;
         if (beat && this.storyShownFor !== beat.id) {
@@ -1074,7 +1237,7 @@ export class Sim3DApp {
     }
 
     // 5. Sync illustrated customers & render multi-layered 2.5D diorama
-    this.stage.syncQueue(this.run.queue, this.paused || theatreOpen ? 0 : dt);
+    this.stage.syncQueue(this.run.queue, this.paused || overlayOpen ? 0 : dt);
     const dayProgress = Math.max(
       this.dayElapsedSec / RUN_CONFIG.shiftSeconds,
       (this.run.servedToday / Math.max(1, this.run.dailyQuota)) * 0.4
@@ -1201,9 +1364,10 @@ export class Sim3DApp {
 
     // Smart Restock via real obstacle-free A* waypoint path: Dock -> Shelf -> Counter!
     const cat = task.category ?? 'analgesic';
-    const maxCarry = Math.min(6, this.run.carryCapacity);
+    const maxCarry = this.run.carryCapacity;
     const shelfNeed = Math.max(0, this.run.shelfCapacity - (this.run.shelfLevels[cat] ?? 0));
     const carriedForCat = this.carriedCountFor(cat);
+    const dockCooldown = Math.max(0.03, 0.11 / this.run.dockRateMultiplier);
 
     if (task.phase === 'to_dock') {
       const dock = ROOM_ZONES.find((z) => z.id === 'dock')!;
@@ -1220,7 +1384,7 @@ export class Sim3DApp {
                 soundFx.playStackSnap?.();
                 this.stage.spawnBurst(dock.gx, dock.gy, '#fbbf24', 5);
                 this.spawnRoomPop(`+1 ${cat.toUpperCase()}`, dock.gx, dock.gy, '#fbbf24');
-                this.actionCooldown = 0.11;
+                this.actionCooldown = dockCooldown;
               } else if (this.carriedCountFor(cat) > 0) {
                 task.phase = 'to_shelf';
               } else if (loaded.reason === 'capacity' && this.firstCarriedCategory()) {
@@ -1293,7 +1457,7 @@ export class Sim3DApp {
     if (this.autoTask || !activeZone || this.actionCooldown > 0) return;
 
     if (activeZone === 'dock') {
-      if (this.carriedCount < Math.min(6, this.run.carryCapacity)) {
+      if (this.carriedCount < this.run.carryCapacity) {
         const prod = this.run.pickDockProduct();
         if (prod) {
           const loaded = this.run.loadBox(prod.id);
@@ -1301,7 +1465,7 @@ export class Sim3DApp {
             soundFx.playStackSnap?.();
             this.stage.spawnBurst(px, py, '#fbbf24', 5);
             this.spawnRoomPop(`+1 ${shelfCategoryOf(prod).toUpperCase()}`, px, py, '#fbbf24');
-            this.actionCooldown = 0.24;
+            this.actionCooldown = Math.max(0.05, 0.24 / this.run.dockRateMultiplier);
           }
         }
       }
@@ -1347,7 +1511,7 @@ export class Sim3DApp {
     set('#bc-trust', `${Math.round(r.trust)}`);
     const targetServed = r.day === 1 ? DAY1_OPENING_TARGET : r.dailyQuota;
     set('#bc-served', `${r.servedToday} / ${targetServed}`);
-    const carryPart = this.carriedCount > 0 ? ` · CARRY: ${this.carriedCount}/${Math.min(6, r.carryCapacity)}` : '';
+    const carryPart = this.carriedCount > 0 ? ` · CARRY: ${this.carriedCount}/${r.carryCapacity}` : '';
     set('#bc-queue-hint', `QUEUE: ${r.queue.length}${carryPart}`);
 
     const sadeBtn = this.hudEl.querySelector('#bc-sade-role') as HTMLElement | null;
@@ -1604,6 +1768,12 @@ export class Sim3DApp {
     }
     this.modalHost.classList.remove('open');
     this.modalHost.innerHTML = '';
+    if (this.returnToPrepAfterModal) {
+      this.returnToPrepAfterModal = false;
+      if (!this.run.needsEndingDecision && !this.run.ended) {
+        this.enterMorningPrep();
+      }
+    }
   }
 
   private openStoryTheatreBeat(beat: StoryBeat, onResolved: (choiceId: string) => void): void {
@@ -1939,6 +2109,14 @@ export class Sim3DApp {
       }
       <div class="sim-modal-kicker" style="margin-top:4px">NAFDAC SYNDICATE INVESTIGATION (${this.run.clues}/3 CLUES)</div>
       ${
+        this.run.clues >= 3 && !this.run.agencyRaidCompleted && this.run.day >= 24
+          ? `<button type="button" class="sim-choice raid-trigger-btn" id="m-launch-raid">
+               <b>⚡ LAUNCH INSPECTOR DANJUMA’S APAPA RAID!</b>
+               <span>3+ Clues Verified · Clears ₦650,000 Debt + 12 Trust & Dismantles Price War</span>
+             </button>`
+          : ''
+      }
+      ${
         unlockedClues.length
           ? unlockedClues
               .map(
@@ -1978,6 +2156,19 @@ export class Sim3DApp {
     `);
     this.modalHost.querySelector('#m-close')?.addEventListener('click', () => this.closeModal());
     this.modalHost.querySelector('#m-reset')?.addEventListener('click', () => this.startFreshRun());
+    this.modalHost.querySelector('#m-launch-raid')?.addEventListener('click', () => {
+      const res = this.run.triggerLateAgencyRaid();
+      if (res.ok) {
+        applyStoryChoiceToCast(this.social, 'agency_sting', 'launch_sting');
+        saveRun(this.run);
+        saveSocialState(this.social);
+        soundFx.playChimeSuccess?.();
+        this.stage.spawnBurst(0.46, 0.36, '#38bdf8', 22);
+        this.spawnRoomPop('NAFDAC APAPA RAID COMPLETE! −₦650k DEBT · +12 TRUST', 0.48, 0.32, '#38bdf8');
+        this.paintHud();
+        this.openCasebook();
+      }
+    });
   }
 
   private openInvestment(): void {
@@ -1988,6 +2179,14 @@ export class Sim3DApp {
     const debtShares = [0, 0.3, 0.6, 0.8];
     const currentShare = r.debtServiceShare;
     const stances: PriceStance[] = ['under', 'fair', 'premium'];
+    let recBanner = '';
+    if (nextLic && r.cash >= nextLic.cost) {
+      recBanner = `<div class="invest-rec"><span>★ RECOMMENDED NEXT STEP</span><b>Unlock ${nextLic.name} (${money(nextLic.cost)})</b> — boosts daily walk-ins & basket value!</div>`;
+    } else if (nextExp && r.cash >= nextExp.cost) {
+      recBanner = `<div class="invest-rec"><span>★ RECOMMENDED NEXT STEP</span><b>${nextExp.name} (${money(nextExp.cost)})</b> — raises every shelf cap & adds customers!</div>`;
+    } else if (r.state.employees.stocker.count === 0 && r.cash >= EMPLOYEES.stocker.hireCost + 20_000) {
+      recBanner = `<div class="invest-rec"><span>★ RECOMMENDED NEXT STEP</span><b>Hire ${EMPLOYEES.stocker.name} (${money(EMPLOYEES.stocker.hireCost)})</b> — keeps shelves full automatically!</div>`;
+    }
 
     this.openModal(`
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1995,6 +2194,7 @@ export class Sim3DApp {
         <button type="button" class="bc-btn" id="m-close">Close</button>
       </div>
       <h2>Expand Pharm Chris Chemist</h2>
+      ${recBanner}
       <div class="sim-row sim-row--stack">
         <div class="sim-row-head">
           <div><b>Counter Pricing</b><div style="font-size:0.74rem;color:#cbd5e1">${r.marginNote}</div></div>
@@ -2107,19 +2307,60 @@ export class Sim3DApp {
   }
 
   private openDayReport(report: DayReport): void {
+    const pace = computeDebtPace({
+      day: report.day,
+      seasonLength: RUN_CONFIG.seasonLength,
+      debt: report.debtAfter,
+      originalDebt: this.run.state.originalDebt,
+    });
+    const nextLic = this.run.nextLicenseTier();
+    const investHint =
+      nextLic && this.run.cash >= nextLic.cost
+        ? `You can unlock ${nextLic.name} (${money(nextLic.cost)}) right now!`
+        : `Cash on hand: ${money(this.run.cash)} · Licenses, Staff & Upgrades`;
+
     this.openModal(
       `
-      <div class="sim-modal-kicker">DAY ${report.day} CLOSED · BODE THOMAS</div>
-      <h2>Daily Reconciliation</h2>
-      <div class="sim-row"><span>Customers Served</span><b>${report.served}</b></div>
-      <div class="sim-row"><span>Revenue</span><b style="color:#34d399">+${money(report.revenue)}</b></div>
-      <div class="sim-row"><span>Net Profit</span><b style="color:${report.net >= 0 ? '#34d399' : '#f87171'}">${money(report.net)}</b></div>
-      <div class="sim-row"><span>Debt Paid</span><b style="color:#fbbf24">${money(report.debtRepaid)}</b></div>
-      <div class="sim-row"><span>Debt Remaining</span><b style="color:#f87171">${money(report.debtAfter)}</b></div>
-      <button type="button" class="sim-choice" id="m-next"><b>Prepare Morning Shutter · Day ${this.run.day}</b><span>${this.run.morningBulletin.headline}</span></button>
+      <div class="sim-modal-kicker">DAY ${report.day} CLOSED · BODE THOMAS RECONCILIATION</div>
+      <h2>Daily Ledger & 30-Day Debt Pace</h2>
+      <div class="pace-card pace-card--${pace.status}">
+        <div class="pace-top">
+          <span>CHIEF OKONKWO LEDGER · ${pace.repaidPct}% CLEARED</span>
+          <span>${pace.daysLeft} SHIFT${pace.daysLeft === 1 ? '' : 'S'} LEFT</span>
+        </div>
+        <div class="pace-track">
+          <div class="pace-fill" style="width:${pace.repaidPct}%"></div>
+          <div class="pace-marker" title="60% Renegotiation Threshold (₦1.68M remaining)"></div>
+        </div>
+        <div class="pace-label">${pace.label}</div>
+      </div>
+      <div class="pnl-grid">
+        <div class="sim-row"><span>Customers Served</span><b>${report.served}</b></div>
+        <div class="sim-row"><span>Gross Revenue</span><b style="color:#34d399">+${money(report.revenue)}</b></div>
+        <div class="sim-row"><span>Stock COGS</span><b style="color:#cbd5e1">−${money(report.cogs)}</b></div>
+        <div class="sim-row"><span>Wages & Overhead</span><b style="color:#cbd5e1">−${money(report.wages + report.overhead)}</b></div>
+        <div class="sim-row"><span>Net Profit</span><b style="color:${report.net >= 0 ? '#34d399' : '#f87171'}">${money(report.net)}</b></div>
+        <div class="sim-row"><span>Auto Debt Paid</span><b style="color:#fbbf24">${money(report.debtRepaid)}</b></div>
+        <div class="sim-row"><span>Cash After Close</span><b style="color:#34d399">${money(report.cashAfter)}</b></div>
+        <div class="sim-row"><span>Debt Remaining</span><b style="color:#f87171">${money(report.debtAfter)}</b></div>
+      </div>
+      <div class="day-report-actions">
+        <button type="button" class="sim-choice" id="m-invest-before">
+          <b>Invest & Expand Before Day ${this.run.day}</b>
+          <span>${investHint}</span>
+        </button>
+        <button type="button" class="sim-choice" id="m-next">
+          <b>Prepare Morning Shutter · Day ${this.run.day}</b>
+          <span>${this.run.morningBulletin.headline}</span>
+        </button>
+      </div>
     `,
       true
     );
+    this.modalHost.querySelector('#m-invest-before')?.addEventListener('click', () => {
+      this.returnToPrepAfterModal = true;
+      this.openInvestment();
+    });
     this.modalHost.querySelector('#m-next')?.addEventListener('click', () => {
       this.closeModal();
       if (!this.run.needsEndingDecision && !this.run.ended) {
@@ -2129,13 +2370,29 @@ export class Sim3DApp {
   }
 
   private openEndingChoice(): void {
+    const r = this.run;
+    const debtStatus =
+      r.debt <= 0
+        ? 'DEBT CLEARED IN FULL'
+        : r.debt <= RENEGOTIATE_THRESHOLD
+          ? `RENEGOTIABLE (${money(r.debt)} ≤ ₦1.68M)`
+          : `FORECLOSURE RISK (${money(r.debt)} > ₦1.68M)`;
+    const sadeStanding = standingLabelFor(this.social.castScores.sade ?? 0);
+    const chiefStanding = standingLabelFor(this.social.castScores.okonkwo ?? 0);
+
     this.openModal(
       `
       <div class="sim-modal-kicker">DAY ${RUN_CONFIG.seasonLength} FINALE · HEATHROW OR BODE THOMAS</div>
-      <h2>Your Flight Leaves Tonight</h2>
-      <p>Debt remaining: <b>${money(this.run.debt)}</b> · Cash: <b>${money(this.run.cash)}</b> · Trust: <b>${Math.round(this.run.trust)}</b></p>
-      <button type="button" class="sim-choice" id="end-stay"><b>Stay on Bode Thomas</b><span>Build Auntie Joke’s legacy</span></button>
-      <button type="button" class="sim-choice" id="end-leave"><b>Board the UK Flight</b><span>Hand the keys to Sade</span></button>
+      <h2>Your London Flight Boards Tonight</h2>
+      <div class="pnl-grid">
+        <div class="sim-row"><span>Chief Okonkwo Ledger</span><b style="color:${r.debt <= RENEGOTIATE_THRESHOLD ? '#34d399' : '#f87171'}">${debtStatus}</b></div>
+        <div class="sim-row"><span>Cash / Street Trust</span><b>${money(r.cash)} · ★ ${Math.round(r.trust)}</b></div>
+        <div class="sim-row"><span>Fifth Line Syndicate</span><b style="color:${r.agencyRaidCompleted ? '#38bdf8' : '#fbbf24'}">${r.agencyRaidCompleted ? 'APAPA RAID COMPLETE' : `${r.clues}/3 CLUES LOGGED`}</b></div>
+        <div class="sim-row"><span>Sade / Chief Standing</span><b>${sadeStanding} / ${chiefStanding}</b></div>
+      </div>
+      <p>Sade sets Auntie Joke’s brass keys right beside your Heathrow boarding pass. Thirty shifts on Bode Thomas have come down to one final decision.</p>
+      <button type="button" class="sim-choice" id="end-stay"><b>Stay on Bode Thomas</b><span>Tear up the boarding pass & build Auntie Joke’s legacy</span></button>
+      <button type="button" class="sim-choice" id="end-leave"><b>Board the UK NHS Flight</b><span>Leave Lagos & settle the pharmacy’s fate tonight</span></button>
     `,
       true
     );
@@ -2152,11 +2409,45 @@ export class Sim3DApp {
   private openEndgameReport(report: EndgameReport): void {
     this.openModal(
       `
-      <div class="sim-modal-kicker">${report.newspaperName}</div>
-      <h2>${report.headline}</h2>
-      <p><i>${report.subheadline}</i></p>
+      <div class="news-masthead">
+        <div class="sim-modal-kicker">${report.newspaperName}</div>
+        <span class="news-badge">${report.trustBadge} ${report.trustBadgeTitle}</span>
+      </div>
+      <h2 class="news-headline">${report.headline}</h2>
+      <p class="news-sub"><i>${report.subheadline}</i></p>
       <p>${report.narrativeText}</p>
-      <button type="button" class="sim-choice" id="end-restart"><b>Play Again (New 30-Day Season)</b></button>
+      <div class="news-quotes">
+        <div class="news-quote-card">
+          <div class="st-portrait-frame st-portrait-frame--sm">
+            <img src="${PORTRAIT_PATHS.sade}" alt="Sade" onerror="this.style.display='none'" />
+            <div class="st-portrait-fallback">SA</div>
+          </div>
+          <div>
+            <div class="sim-modal-kicker">SADE ADEYEMI</div>
+            <p>“${report.sadeFinalQuote}”</p>
+          </div>
+        </div>
+        <div class="news-quote-card">
+          <div class="st-portrait-frame st-portrait-frame--sm">
+            <img src="${PORTRAIT_PATHS.chris}" alt="Chris" onerror="this.style.display='none'" />
+            <div class="st-portrait-fallback">CH</div>
+          </div>
+          <div>
+            <div class="sim-modal-kicker">CHRISTIANA “CHRIS” TOLA</div>
+            <p>“${report.tolaMonologue}”</p>
+          </div>
+        </div>
+      </div>
+      <div class="pnl-grid">
+        <div class="sim-row"><span>Debt Repaid</span><b style="color:#fbbf24">${money(report.debtRepaid)} / ${money(report.originalDebt)}</b></div>
+        <div class="sim-row"><span>Final Cash</span><b style="color:#34d399">${money(report.finalCash)}</b></div>
+        <div class="sim-row"><span>Patients Served</span><b>${report.customersServed}</b></div>
+        <div class="sim-row"><span>Trust · Clues · Strikes</span><b>${Math.round(report.trust)} · ${report.cluesCount}/3 · ${report.boardViolations}/2</b></div>
+      </div>
+      <button type="button" class="sim-choice" id="end-restart">
+        <b>Play Again (Start New 30-Day Season)</b>
+        <span>Try another strategy, alliance, or ending on Bode Thomas</span>
+      </button>
     `,
       true
     );
