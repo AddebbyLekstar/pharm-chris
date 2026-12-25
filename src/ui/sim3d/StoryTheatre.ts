@@ -1,4 +1,5 @@
 import { SPEAKER_ROLE, StoryBeat, StorySpeaker } from '../../sim/story';
+import { DialogueTurn } from './StoryScripts';
 
 export const PORTRAIT_PATHS: Record<StorySpeaker, string> = {
   chris: './art/portraits/chris.jpg',
@@ -202,41 +203,48 @@ export function evaluateBoardAudit(opts: {
 
 /**
  * Mounts the bottom-docked visual-novel Story Theatre over the live diorama.
- * Advances line-by-line on click or Space, then reveals the decision buttons.
+ * Supports two-way alternating Chris <-> Cast turns with live portrait switching!
  */
 export function mountStoryTheatre(
   host: HTMLElement,
   beat: StoryBeat,
-  onChoose: (choiceId: string) => void
+  onChoose: (choiceId: string) => void,
+  turns?: DialogueTurn[]
 ): () => void {
   let lineIdx = 0;
   const choices = beat.choices?.length ? beat.choices : [{ id: 'ack', label: 'Continue' }];
-  const portraitSrc = PORTRAIT_PATHS[beat.speaker] ?? PORTRAIT_PATHS.chris;
+  const script: DialogueTurn[] =
+    turns && turns.length > 0
+      ? turns
+      : beat.body.map((text) => ({ speaker: beat.speaker, speakerName: beat.speakerName, text }));
 
   const render = () => {
-    const atEnd = lineIdx >= beat.body.length - 1;
-    const progressDots = beat.body
+    const turn = script[Math.min(lineIdx, script.length - 1)];
+    const atEnd = lineIdx >= script.length - 1;
+    const portraitSrc = PORTRAIT_PATHS[turn.speaker] ?? PORTRAIT_PATHS.chris;
+    const isChrisTurn = turn.speaker === 'chris';
+    const progressDots = script
       .map((_, i) => `<span class="st-dot ${i <= lineIdx ? 'st-dot--on' : ''}"></span>`)
       .join('');
 
     host.innerHTML = `
       <div class="story-theatre">
-        <div class="st-card">
+        <div class="st-card ${isChrisTurn ? 'st-card--chris' : ''}">
           <div class="st-portrait-col">
             <div class="st-portrait-frame">
-              <img src="${portraitSrc}" alt="${beat.speakerName}" onerror="this.style.display='none'" />
-              <div class="st-portrait-fallback">${beat.speakerName.slice(0, 2).toUpperCase()}</div>
+              <img src="${portraitSrc}" alt="${turn.speakerName}" onerror="this.style.display='none'" />
+              <div class="st-portrait-fallback">${turn.speakerName.slice(0, 2).toUpperCase()}</div>
             </div>
-            <div class="st-speaker-pill">${beat.speakerName}</div>
+            <div class="st-speaker-pill ${isChrisTurn ? 'st-speaker-pill--chris' : ''}">${turn.speakerName}</div>
           </div>
 
           <div class="st-body-col">
             <div class="st-meta-row">
-              <span class="sim-modal-kicker">${beat.kicker} · ${SPEAKER_ROLE[beat.speaker]}</span>
+              <span class="sim-modal-kicker">${beat.kicker} · ${SPEAKER_ROLE[turn.speaker]}</span>
               <div class="st-dots">${progressDots}</div>
             </div>
             <h2 class="st-title">${beat.title}</h2>
-            <p class="st-line">${beat.body[lineIdx]}</p>
+            <p class="st-line">${turn.text}</p>
 
             ${
               atEnd
@@ -265,11 +273,11 @@ export function mountStoryTheatre(
     `;
 
     host.querySelector('#st-next')?.addEventListener('click', () => {
-      lineIdx = Math.min(beat.body.length - 1, lineIdx + 1);
+      lineIdx = Math.min(script.length - 1, lineIdx + 1);
       render();
     });
     host.querySelector('#st-skip')?.addEventListener('click', () => {
-      lineIdx = beat.body.length - 1;
+      lineIdx = script.length - 1;
       render();
     });
     host.querySelectorAll<HTMLElement>('[data-st-choice]').forEach((btn) => {
@@ -282,12 +290,12 @@ export function mountStoryTheatre(
 
   const onKey = (e: KeyboardEvent) => {
     if (e.code === 'Space' || e.code === 'Enter') {
-      if (lineIdx < beat.body.length - 1) {
+      if (lineIdx < script.length - 1) {
         e.preventDefault();
         lineIdx += 1;
         render();
       }
-    } else if (lineIdx >= beat.body.length - 1) {
+    } else if (lineIdx >= script.length - 1) {
       if (e.code === 'Digit1' && choices[0]) {
         e.preventDefault();
         cleanup();

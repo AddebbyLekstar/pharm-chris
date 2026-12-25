@@ -1,6 +1,12 @@
 import { PRODUCTS_BY_ID, QueuedCustomer, ShelfCategory, TriageAction } from '../../sim/progression';
 
-export type TriageScenarioKind = 'standard' | 'haggle' | 'rx_dilemma' | 'pos_lag' | 'symptom_consult';
+export type TriageScenarioKind =
+  | 'standard'
+  | 'haggle'
+  | 'rx_dilemma'
+  | 'pos_lag'
+  | 'symptom_consult'
+  | 'counsel_check';
 
 export interface TriageOption {
   key: '1' | '2' | '3' | '4';
@@ -9,7 +15,7 @@ export interface TriageOption {
   tag: string;
   tone: 'primary' | 'trust' | 'risk' | 'muted';
   minUnits: number;
-  /** Present on symptom_consult options to judge whether the player picked the right clinical match. */
+  /** Present on symptom_consult & counsel_check options to judge clinical accuracy. */
   diagnosisMatch?: 'correct' | 'wrong';
 }
 
@@ -35,11 +41,23 @@ export interface TriagePrompt {
   rxSlip?: RxSlipSummary;
   /** True on symptom_consult so the card hides the answer in the header until diagnosed! */
   hideProductInHeader?: boolean;
+  /** True on pos_lag when an unfamiliar customer's transfer will actually bounce if trusted blindly! */
+  posWillBounce?: boolean;
+  /** Loyalty badge shown for returning Bode Thomas regulars. */
+  regularBadge?: string;
 }
 
 export interface TriageBuildOpts {
   /** Enables hands-on symptom diagnosis consultations (hidden medicine name + clinical choices). */
   enableSymptomConsult?: boolean;
+  /** Enables pharmacist clinical safety counseling questions. */
+  enableCounselCheck?: boolean;
+  /** Whether this customer is a known/trusted regular (prevents POS bounce). */
+  isTrustedRegular?: boolean;
+  /** Optional loyalty pill label shown on the card. */
+  regularBadge?: string;
+  /** Forces a curated Day 1 tutorial-free pacing sequence for the first 6 serves (0..5). */
+  day1Step?: number;
 }
 
 /** Product-specific Lagos pharmacy dialogue so quotes ALWAYS match the medicine requested. */
@@ -185,6 +203,45 @@ const POS_LAG_LINES = [
   'My debit alert don drop for my phone, POS just dey spin. Let me rush!',
 ];
 
+interface CounselCase {
+  question: string;
+  safeLabel: string;
+  safeTag: string;
+  unsafeLabel: string;
+  unsafeTag: string;
+}
+
+const COUNSEL_CASES: ReadonlyArray<CounselCase> = [
+  {
+    question: 'Pharmacist, I have stomach ulcer — can I swallow two tablets on an empty stomach right now?',
+    safeLabel: 'Advise Taking After Food + Gentle Dose',
+    safeTag: 'Clinically Safe · +4 Trust',
+    unsafeLabel: '“No wahala, swallow on empty stomach”',
+    unsafeTag: 'Risky Advice · Ulcer Flare',
+  },
+  {
+    question: 'Can I break one adult malaria tablet in half for my four-year-old child at home?',
+    safeLabel: 'Weight-Based Paediatric Dose Only',
+    safeTag: 'Clinically Safe · +4 Trust',
+    unsafeLabel: '“Yes, just split the adult tablet”',
+    unsafeTag: 'Risky Advice · Overdose Hazard',
+  },
+  {
+    question: 'If my fever drops tomorrow morning, can I stop the course and keep the rest for next month?',
+    safeLabel: 'Finish Full Prescribed Course',
+    safeTag: 'Clinically Safe · +4 Trust',
+    unsafeLabel: '“Sure, save the remaining strips”',
+    unsafeTag: 'Risky Advice · Resistance Risk',
+  },
+  {
+    question: 'My friend gave me two leftover herbal bottles — okay to mix them with this tonight?',
+    safeLabel: 'Avoid Unverified Herbal Mixes',
+    safeTag: 'Clinically Safe · +4 Trust',
+    unsafeLabel: '“Mix everything, faster healing”',
+    unsafeTag: 'Risky Advice · Liver Toxicity',
+  },
+];
+
 function hashStr(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
@@ -212,18 +269,79 @@ export function buildTriagePrompt(
   const rxRiskPrice = Math.round(fullPrice * 1.9);
 
   let scenario: TriageScenarioKind = 'standard';
-  if ((prod?.requiresPrescription || cust.category === 'antibiotic') && h % 3 === 0) {
+  if (typeof opts.day1Step === 'number' && opts.day1Step >= 0 && opts.day1Step <= 5) {
+    const day1Order: TriageScenarioKind[] = [
+      'standard',
+      'haggle',
+      'symptom_consult',
+      'pos_lag',
+      'counsel_check',
+      'standard',
+    ];
+    scenario = day1Order[opts.day1Step];
+    if (scenario === 'symptom_consult' && !SYMPTOM_CONSULT_CASES[cust.productId]) {
+      scenario = 'standard';
+    }
+  } else if ((prod?.requiresPrescription || cust.category === 'antibiotic') && h % 3 === 0) {
     scenario = 'rx_dilemma';
   } else if (h % 5 === 1 && (cust.archetype === 'runner' || cust.archetype === 'aunty')) {
     scenario = 'pos_lag';
   } else if (cust.archetype === 'student' || (cust.archetype === 'mama' && h % 2 === 0)) {
     scenario = 'haggle';
+  } else if (opts.enableCounselCheck && h % 5 === 3) {
+    scenario = 'counsel_check';
   } else if (opts.enableSymptomConsult && SYMPTOM_CONSULT_CASES[cust.productId] && h % 3 === 2) {
     scenario = 'symptom_consult';
   }
 
   const productName = prod?.name ?? cust.category.replace('_', ' ');
   const unitDesc = `${cust.items}× ${prod?.unitDescription ?? 'pack'}`;
+
+  if (scenario === 'counsel_check') {
+    const c = COUNSEL_CASES[h % COUNSEL_CASES.length];
+    const swap = h % 2 === 1;
+    const firstIsSafe = !swap;
+    const safeOpt: TriageOption = {
+      key: firstIsSafe ? '1' : '2',
+      action: 'dispense',
+      label: c.safeLabel,
+      tag: `+${fmtNaira(fullPrice)} · ${c.safeTag}`,
+      tone: 'trust',
+      minUnits: cust.items,
+      diagnosisMatch: 'correct',
+    };
+    const unsafeOpt: TriageOption = {
+      key: firstIsSafe ? '2' : '1',
+      action: 'decline',
+      label: c.unsafeLabel,
+      tag: `+${fmtNaira(fullPrice)}? · ${c.unsafeTag}`,
+      tone: 'risk',
+      minUnits: 0,
+      diagnosisMatch: 'wrong',
+    };
+    return {
+      customerId: cust.id,
+      scenario,
+      scenarioBadge: 'PHARMACIST COUNSEL · +4 TRUST',
+      quote: c.question,
+      productName,
+      unitDesc,
+      itemsNeeded: cust.items,
+      category: cust.category,
+      regularBadge: opts.regularBadge,
+      options: [
+        ...(firstIsSafe ? [safeOpt, unsafeOpt] : [unsafeOpt, safeOpt]),
+        {
+          key: '3',
+          action: 'decline',
+          label: 'Refer to Clinic Doctor',
+          tag: 'No Stock Used · Safe Referral',
+          tone: 'muted',
+          minUnits: 0,
+        },
+      ],
+    };
+  }
 
   if (scenario === 'rx_dilemma') {
     const rxSlip = RX_SLIPS[h % RX_SLIPS.length];
@@ -237,6 +355,7 @@ export function buildTriagePrompt(
       itemsNeeded: cust.items,
       category: cust.category,
       rxSlip,
+      regularBadge: opts.regularBadge,
       options: [
         {
           key: '1',
@@ -291,15 +410,13 @@ export function buildTriagePrompt(
       itemsNeeded: cust.items,
       category: cust.category,
       hideProductInHeader: true,
+      regularBadge: opts.regularBadge,
       options: [
         ...ordered.map((choice, idx) => ({
           key: keys[idx],
           action: (choice.match === 'correct' ? 'dispense' : 'decline') as TriageAction,
           label: choice.label,
-          tag:
-            choice.match === 'correct'
-              ? `Recommend & Dispense · +${fmtNaira(consultBonusPrice)} if right`
-              : `Recommend & Dispense · +${fmtNaira(consultBonusPrice)} if right`,
+          tag: `Recommend & Dispense · +${fmtNaira(consultBonusPrice)} if right`,
           tone: 'primary' as const,
           minUnits: choice.match === 'correct' ? cust.items : 0,
           diagnosisMatch: choice.match,
@@ -317,6 +434,8 @@ export function buildTriagePrompt(
   }
 
   if (scenario === 'pos_lag') {
+    // Trusted regulars always clear; unfamiliar transfers carry a real 30% bounce risk!
+    const posWillBounce = !opts.isTrustedRegular && h % 10 < 3;
     return {
       customerId: cust.id,
       scenario,
@@ -326,12 +445,16 @@ export function buildTriagePrompt(
       unitDesc,
       itemsNeeded: cust.items,
       category: cust.category,
+      posWillBounce,
+      regularBadge: opts.regularBadge,
       options: [
         {
           key: '1',
           action: 'pos_trust',
           label: 'Trust Transfer Alert',
-          tag: `+${fmtNaira(fullPrice)} · +3 Trust · Fast`,
+          tag: opts.isTrustedRegular
+            ? `+${fmtNaira(fullPrice)} · Known Regular (Safe) · +3 Trust`
+            : `+${fmtNaira(fullPrice)} · Fast (+3 Trust · Unverified Risk!)`,
           tone: 'trust',
           minUnits: cust.items,
         },
@@ -339,7 +462,7 @@ export function buildTriagePrompt(
           key: '2',
           action: 'pos_hold',
           label: 'Hold for Bank SMS',
-          tag: `+${fmtNaira(fullPrice)} · Queue Waits`,
+          tag: `+${fmtNaira(fullPrice)} · Guaranteed · Queue Waits`,
           tone: 'primary',
           minUnits: cust.items,
         },
@@ -365,6 +488,7 @@ export function buildTriagePrompt(
       unitDesc,
       itemsNeeded: cust.items,
       category: cust.category,
+      regularBadge: opts.regularBadge,
       options: [
         {
           key: '1',
@@ -414,6 +538,7 @@ export function buildTriagePrompt(
     unitDesc,
     itemsNeeded: cust.items,
     category: cust.category,
+    regularBadge: opts.regularBadge,
     options: [
       {
         key: '1',

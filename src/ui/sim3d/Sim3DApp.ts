@@ -33,9 +33,24 @@ import {
   StoryVisitorSpec,
   visitorPlacementFor,
 } from './StoryTheatre';
+import { buildDialogueTurns } from './StoryScripts';
+import {
+  adjustCastStanding,
+  applyStoryChoiceToCast,
+  CastKey,
+  clearSocialState,
+  createSocialState,
+  loadSocialState,
+  PersistentSocialState,
+  recordRegularInteraction,
+  regularLoyaltyBadge,
+  saveSocialState,
+  standingLabelFor,
+} from './RegularsMemory';
 
 type CamMode = 'diorama' | 'closeup';
 type ShiftPhase = 'opening' | 'prep' | 'live';
+const DAY1_OPENING_TARGET = 6;
 
 interface AutoTask {
   kind: 'restock' | 'serve' | 'generator';
@@ -112,6 +127,8 @@ export class Sim3DApp {
   private dayElapsedSec = 0;
   private masChecksToday = 0;
   private lastAuditDay = 0;
+  private sadeWorkAccum = 0;
+  private social: PersistentSocialState = createSocialState();
 
   private currentPrompt: TriagePrompt | null = null;
   private renderedPromptKey = '';
@@ -159,6 +176,7 @@ export class Sim3DApp {
     this.root = root;
     const loaded = loadRun();
     this.run = loaded.run ?? StoreRun.create();
+    this.social = loaded.run ? loadSocialState() : createSocialState();
     if (loaded.run && loaded.savedAt) settleOffline(this.run, loaded.savedAt);
     this.dayElapsedSec = Math.min(
       RUN_CONFIG.shiftSeconds * 0.9,
@@ -252,6 +270,9 @@ export class Sim3DApp {
           </div>
           <div class="bc-status-pills">
             <div class="bc-pill" id="bc-clock">9:00 AM · MORNING</div>
+            <button type="button" class="bc-pill bc-pill--btn" id="bc-sade-role" title="Click to assign Sade’s shift duty (Counter / Restock / Calm Queue)">SADE: COUNTER</button>
+            <div class="bc-pill" id="bc-fuel" style="display:none">⛽ 80%</div>
+            <button type="button" class="bc-pill bc-pill--btn bc-pill--close" id="bc-close-day" style="display:none" title="Close the shutter and reconcile today’s ledger">CLOSE SHUTTER</button>
             <div class="bc-pill bc-pill--streak" id="bc-streak" style="display:none">🔥 STREAK ×2</div>
             <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">⚡ RUSH · +15%</div>
             <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">❄️ 4.0°C</div>
@@ -380,6 +401,14 @@ export class Sim3DApp {
       }
     });
 
+    this.hudEl.querySelector('#bc-sade-role')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.cycleSadeRole();
+    });
+    this.hudEl.querySelector('#bc-close-day')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.finishShiftNow();
+    });
     this.hudEl.querySelector('#bc-mas')?.addEventListener('click', () => {
       this.unlockAudio();
       this.openSpotMasCheck();
@@ -391,12 +420,59 @@ export class Sim3DApp {
     this.hudEl.querySelector('#bc-nepa')?.addEventListener('click', () => this.dispatchGeneratorRun(true));
   }
 
+  private cycleSadeRole(): void {
+    const order: Array<PersistentSocialState['sadeRole']> = ['counter', 'restock', 'calm'];
+    const idx = order.indexOf(this.social.sadeRole);
+    this.social.sadeRole = order[(idx + 1) % order.length];
+    saveSocialState(this.social);
+    soundFx.playTap?.();
+    const label =
+      this.social.sadeRole === 'counter'
+        ? 'SADE HELPING COUNTER'
+        : this.social.sadeRole === 'restock'
+          ? 'SADE AUTO-RESTOCKING'
+          : 'SADE CALMING QUEUE';
+    this.spawnRoomPop(label, 0.34, 0.22, '#38bdf8');
+    this.paintHud();
+  }
+
+  private refuelGenerator(): void {
+    const cost = 4000;
+    if (this.social.generatorFuel >= 99) {
+      this.spawnRoomPop('GENERATOR TANK FULL!', 0.88, 0.50, '#fde68a');
+      return;
+    }
+    if (!this.run.spendCash(cost)) {
+      soundFx.playBuzz?.();
+      this.spawnRoomPop('NEED ₦4,000 FOR PETROL!', 0.88, 0.50, '#f87171');
+      return;
+    }
+    this.social.generatorFuel = Math.min(100, this.social.generatorFuel + 50);
+    saveRun(this.run);
+    saveSocialState(this.social);
+    soundFx.playChimeSuccess?.();
+    this.spawnRoomPop(`⛽ REFUELED (${Math.round(this.social.generatorFuel)}%) −₦4,000`, 0.88, 0.50, '#fbbf24');
+    this.paintHud();
+    if (this.shiftPhase === 'prep') this.paintMorningPrepDock();
+  }
+
+  private finishShiftNow(): void {
+    if (this.shiftPhase !== 'live' || this.run.ended) return;
+    this.clearTriageDock();
+    this.dayElapsedSec = 0;
+    const report = this.run.endDay();
+    saveRun(this.run);
+    saveSocialState(this.social);
+    this.openDayReport(report);
+  }
+
   // --------------------------------------------------- opening & morning prep
 
   private enterOpeningScene(): void {
     this.shiftPhase = 'opening';
     this.clearPrepDock();
     this.openStoryTheatreBeat(DAY1_OPENING_BEAT, (choiceId) => {
+      applyStoryChoiceToCast(this.social, DAY1_OPENING_BEAT.id, choiceId);
       if (choiceId === 'focused_30days') {
         this.run.completeOnboarding(10_000);
         this.spawnRoomPop('+₦10,000 OPENING FLOAT', 0.36, 0.34, '#34d399');
@@ -406,6 +482,7 @@ export class Sim3DApp {
         this.spawnRoomPop('+2 TRUST · AUNTIE’S LEGACY', 0.36, 0.34, '#38bdf8');
       }
       saveRun(this.run);
+      saveSocialState(this.social);
       this.paintHud();
       this.enterMorningPrep();
     });
@@ -415,6 +492,8 @@ export class Sim3DApp {
     this.shiftPhase = 'prep';
     this.dayElapsedSec = 0;
     this.masChecksToday = 0;
+    // Clear any leftover evening walk-ins from yesterday so the morning shutter opens on a fresh floor
+    (this.run.state as { queue: unknown[] }).queue = [];
     this.clearTriageDock();
     this.paintMorningPrepDock();
     this.paintHud();
@@ -466,6 +545,7 @@ export class Sim3DApp {
             <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-stance" title="Click to cycle Counter Pricing">PRICE: ${PRICE_STANCE[r.priceStance].label}</button>
             <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-hours" title="Click to cycle Trading Hours">HOURS: ${r.tradingHours.toUpperCase()}</button>
             <button type="button" class="prep-pill ${r.supplierMode === 'dele_fast' ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-cycle-sup" title="Click to switch Supplier">STOCK: ${r.supplierMode === 'dele_fast' ? 'DELE −35%' : 'VERIFIED'}</button>
+            <button type="button" class="prep-pill ${this.social.generatorFuel < 40 ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-refuel" title="Refuel outdoor generator (+50% for ₦4,000)">⛽ ${Math.round(this.social.generatorFuel)}%${this.social.generatorFuel < 95 ? ' +FUEL' : ''}</button>
           </div>
           <div class="prep-action-row">
             <button type="button" class="bc-btn" id="prep-restock">Restock (R)</button>
@@ -481,6 +561,10 @@ export class Sim3DApp {
     this.prepHost.querySelector('#prep-restock')?.addEventListener('click', () => {
       this.unlockAudio();
       this.startSmartRestock(this.lowestStockCategory());
+    });
+    this.prepHost.querySelector('#prep-refuel')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.refuelGenerator();
     });
     this.prepHost.querySelector('#prep-cycle-stance')?.addEventListener('click', () => {
       this.run.setPriceStance(nextStance);
@@ -647,12 +731,36 @@ export class Sim3DApp {
     const promptSnapshot = this.currentPrompt;
     const isCorrectDiagnosis = opt?.diagnosisMatch === 'correct';
     const isWrongDiagnosis = opt?.diagnosisMatch === 'wrong';
+    const isCounsel = promptSnapshot?.scenario === 'counsel_check';
+    const isPosBounce = action === 'pos_trust' && Boolean(promptSnapshot?.posWillBounce);
+    const loyalty = regularLoyaltyBadge(this.social.regulars[front.name]);
+    const tipMult = 1 + (loyalty?.tipBonusPct ?? 0) / 100;
 
-    const offered = isCorrectDiagnosis
-      ? Math.round(front.revenue * this.run.revenueMultiplier * 1.15)
+    if (isPosBounce) {
+      // Unfamiliar customer's transfer reversed! Stock leaves the shelf, zero cash lands.
+      this.run.writeOffShelf(front.category, Math.min(this.run.shelfLevels[front.category] ?? 0, front.items));
+      this.run.resolveCounterTriage('decline');
+      recordRegularInteraction(this.social, front.name, 'harmed');
+      this.streak = 0;
+      soundFx.playBuzz?.();
+      this.spawnRoomPop(`⚠ TRANSFER REVERSED! UNVERIFIED POS BOUNCED!`, 0.48, 0.36, '#f87171');
+      this.clearTriageDock();
+      this.actionCooldown = 0.22;
+      saveRun(this.run);
+      saveSocialState(this.social);
+      this.paintHud();
+      this.paintShelfRack();
+      this.paintTriageDock();
+      return;
+    }
+
+    const offered = isCorrectDiagnosis && !isCounsel
+      ? Math.round(front.revenue * this.run.revenueMultiplier * 1.15 * tipMult)
       : action === 'cut_price'
         ? Math.max(200, Math.round(front.revenue * this.run.revenueMultiplier * 0.85))
-        : undefined;
+        : action === 'dispense' && tipMult > 1
+          ? Math.round(front.revenue * this.run.revenueMultiplier * tipMult)
+          : undefined;
 
     if (action !== 'decline') {
       this.stage.markCustomerServed(front.id, false);
@@ -665,7 +773,27 @@ export class Sim3DApp {
     }
 
     if (isCorrectDiagnosis) {
-      this.run.adjustTrust(2);
+      this.run.adjustTrust(isCounsel ? 3 : 2);
+    } else if (isWrongDiagnosis && isCounsel) {
+      this.run.adjustTrust(-3);
+    }
+
+    // Track Bode Thomas regular memory & human fallout triggers
+    if (action === 'decline') {
+      recordRegularInteraction(this.social, front.name, isWrongDiagnosis && isCounsel ? 'harmed' : 'declined');
+    } else if (action === 'credit') {
+      recordRegularInteraction(this.social, front.name, 'credit');
+    } else if (action === 'cut_price' || action === 'fractional' || isCorrectDiagnosis) {
+      recordRegularInteraction(this.social, front.name, 'kind');
+    } else {
+      recordRegularInteraction(this.social, front.name, 'served');
+    }
+    if (action === 'unprescribed_rx_sell' && !this.social.pendingFallout) {
+      this.social.pendingFallout = {
+        kind: 'unprescribed_rx',
+        customerName: front.name,
+        dayTriggered: this.run.day,
+      };
     }
 
     const collected = this.run.collectCash();
@@ -674,9 +802,11 @@ export class Sim3DApp {
     if (action === 'decline') {
       this.streak = 0;
       soundFx.playBuzz?.();
-      const popMsg = isWrongDiagnosis
-        ? `WRONG MATCH — NEEDED ${promptSnapshot?.productName.toUpperCase() ?? 'OTHER'}!`
-        : res.note;
+      const popMsg = isWrongDiagnosis && isCounsel
+        ? 'UNSAFE ADVICE! −5 TRUST · PATIENT REFUSED!'
+        : isWrongDiagnosis
+          ? `WRONG MATCH — NEEDED ${promptSnapshot?.productName.toUpperCase() ?? 'OTHER'}!`
+          : res.note;
       this.spawnRoomPop(popMsg, 0.48, 0.38, '#f87171');
     } else {
       this.streak += 1;
@@ -698,7 +828,12 @@ export class Sim3DApp {
       this.stage.spawnBurst(0.46, 0.36, burstColor, this.streak >= 3 || isCorrectDiagnosis ? 18 : 12);
       this.stage.spawnCounterSlide(burstColor);
       const streakTag = this.streak >= 2 ? ` · 🔥×${this.streak}` : '';
-      const noteText = isCorrectDiagnosis ? 'SPOT-ON DIAGNOSIS! +3 TRUST' : res.note;
+      const noteText =
+        isCorrectDiagnosis && isCounsel
+          ? 'SAFE COUNSEL! +4 TRUST'
+          : isCorrectDiagnosis
+            ? 'SPOT-ON DIAGNOSIS! +3 TRUST'
+            : res.note;
       this.spawnRoomPop(
         payout > 0 ? `+${money(payout)} · ${noteText}${streakTag}` : `${noteText}${streakTag}`,
         0.48,
@@ -710,9 +845,15 @@ export class Sim3DApp {
     this.clearTriageDock();
     this.actionCooldown = 0.22;
     saveRun(this.run);
+    saveSocialState(this.social);
     this.paintHud();
     this.paintShelfRack();
     this.paintTriageDock();
+
+    // Curated Day 1 Opening Shift concludes crisply after 6 served patients!
+    if (this.run.day === 1 && this.run.servedToday >= DAY1_OPENING_TARGET && !this.run.ended) {
+      this.finishShiftNow();
+    }
   }
 
   private clearTriageDock(): void {
@@ -725,7 +866,9 @@ export class Sim3DApp {
 
   private startFreshRun(): void {
     clearSave();
+    clearSocialState();
     this.run = StoreRun.create();
+    this.social = createSocialState();
     this.streak = 0;
     this.dayElapsedSec = 0;
     this.autoTask = null;
@@ -735,6 +878,7 @@ export class Sim3DApp {
     this.endingPrompted = false;
     this.masChecksToday = 0;
     this.lastAuditDay = 0;
+    this.sadeWorkAccum = 0;
     this.clearTriageDock();
     this.closeStoryTheatre();
     this.stage.resetActors();
@@ -742,6 +886,7 @@ export class Sim3DApp {
     this.paintHud();
     this.paintShelfRack();
     saveRun(this.run);
+    saveSocialState(this.social);
     this.enterOpeningScene();
   }
 
@@ -765,13 +910,23 @@ export class Sim3DApp {
   }
 
   private pullGenerator(): void {
+    if (this.social.generatorFuel <= 2) {
+      if (this.run.cash >= 4000) {
+        this.refuelGenerator();
+      } else {
+        soundFx.playBuzz?.();
+        this.spawnRoomPop('⛽ GENERATOR DRY! NEED ₦4,000 PETROL!', 0.88, 0.48, '#f87171');
+        return;
+      }
+    }
     const res = this.run.pullStartGenerator();
     if (!res.ok) return;
     soundFx.playShutter?.();
     soundFx.playChimeSuccess?.();
     this.stage.spawnBurst(0.95, 0.50, '#fbbf24', 18);
-    this.spawnRoomPop(`GENERATOR ONLINE! (−${money(res.fuelCost)} fuel)`, 0.92, 0.45, '#fbbf24');
+    this.spawnRoomPop(`GENERATOR ONLINE! (${Math.round(this.social.generatorFuel)}% fuel)`, 0.92, 0.45, '#fbbf24');
     saveRun(this.run);
+    saveSocialState(this.social);
   }
 
   // ------------------------------------------------------------------ main tick
@@ -861,12 +1016,30 @@ export class Sim3DApp {
           this.paintTriageDock();
           this.paintShelfRack();
         }
+
+        // 2b. Generator fuel drain during NEPA blackout
+        if (this.run.nepaOut && this.run.generatorOn) {
+          this.social.generatorFuel = Math.max(0, this.social.generatorFuel - dt * 4.5);
+          if (this.social.generatorFuel <= 0) {
+            this.spawnRoomPop('⛽ GENERATOR SPUTTERED DRY! REFUEL (G)!', 0.84, 0.46, '#ef4444');
+            // Let fridge resume warming until player refuels & pulls again
+            (this.run.state as { generatorOn: boolean }).generatorOn = false;
+          }
+        }
+
+        // 2c. Sade's active shift duty (Counter Assist / Auto-Restock / Queue Calm)
+        this.tickSadeDuty(dt);
+
+        // 2d. Real shift closing time! Never freeze at closing hour.
+        if (this.dayElapsedSec >= RUN_CONFIG.shiftSeconds && !this.run.ended) {
+          this.finishShiftNow();
+        }
       }
 
       // 3. Check proximity zones (manual dock / shelf / generator)
       this.handleZones();
 
-      // 4. Story Theatre, Hands-On Counterfeit MAS Inspection, Live Board Audits & Finale triggers
+      // 4. Story Theatre, Hands-On Counterfeit MAS Inspection, Human Fallout, Live Board Audits & Finale triggers
       const noOverlay = !this.modalHost.classList.contains('open') && !this.theatreHost.classList.contains('open');
       if (noOverlay) {
         const beat = this.run.pendingStory;
@@ -876,6 +1049,13 @@ export class Sim3DApp {
         } else if (this.run.counterfeitCrate && !this.counterfeitShown) {
           this.counterfeitShown = true;
           this.openCounterfeitModal(this.run.counterfeitCrate);
+        } else if (
+          this.shiftPhase === 'live' &&
+          this.social.pendingFallout &&
+          this.run.day > this.social.pendingFallout.dayTriggered &&
+          this.run.servedToday >= 1
+        ) {
+          this.openHumanFalloutConfrontation();
         } else if (
           this.shiftPhase === 'live' &&
           (this.run.day === 15 || this.run.day === 25) &&
@@ -932,6 +1112,54 @@ export class Sim3DApp {
       this.paintHud();
       this.paintShelfRack();
       this.paintTriageDock();
+    }
+  }
+
+  private tickSadeDuty(dt: number): void {
+    if (this.run.ended) return;
+    if (this.social.sadeRole === 'calm') {
+      for (const c of this.run.queue) {
+        c.patience = Math.min(c.patienceMax, c.patience + dt * 0.38);
+      }
+      return;
+    }
+
+    this.sadeWorkAccum += dt;
+    if (this.social.sadeRole === 'restock' && this.sadeWorkAccum >= 7.5) {
+      this.sadeWorkAccum = 0;
+      const lowCat = this.lowestStockCategory();
+      if ((this.run.shelfLevels[lowCat] ?? 0) < this.run.shelfCapacity && this.run.cash >= 15_000) {
+        const prods = this.run.productsForShelf(lowCat);
+        const prod = prods[0];
+        if (prod && this.run.state.carriedBoxes.length < this.run.carryCapacity) {
+          const loaded = this.run.loadBox(prod.id);
+          if (loaded.ok) {
+            const stocked = this.run.stockShelf(lowCat);
+            if (stocked.ok) {
+              this.stage.spawnBurst(0.32, 0.24, '#38bdf8', 6);
+              this.spawnRoomPop(`SADE STOCKED ${lowCat.toUpperCase()}`, 0.34, 0.22, '#38bdf8');
+              this.paintShelfRack();
+            }
+          }
+        }
+      }
+    } else if (this.social.sadeRole === 'counter' && this.sadeWorkAccum >= 11 && this.run.day >= 2) {
+      // On Days 2+, if a line builds up (2+ customers), Sade helps serve the back-up customer!
+      if (this.run.queue.length >= 2) {
+        this.sadeWorkAccum = 0;
+        const front = this.run.queue[0];
+        if (front && (this.run.shelfLevels[front.category] ?? 0) >= front.items) {
+          const served = this.run.serveFront(true);
+          if (served.ok && served.customer) {
+            this.stage.markCustomerServed(served.customer.id, true);
+            this.stage.spawnCounterSlide('#34d399');
+            this.spawnRoomPop(`SADE SERVED ${served.customer.name} (+${money(served.revenue ?? 0)})`, 0.40, 0.26, '#34d399');
+            this.clearTriageDock();
+            this.paintHud();
+            this.paintShelfRack();
+          }
+        }
+      }
     }
   }
 
@@ -1117,9 +1345,37 @@ export class Sim3DApp {
     set('#bc-debt', compact(r.debt));
     set('#bc-day', `${r.day} / ${RUN_CONFIG.seasonLength}`);
     set('#bc-trust', `${Math.round(r.trust)}`);
-    set('#bc-served', `${r.servedToday} / ${r.dailyQuota}`);
+    const targetServed = r.day === 1 ? DAY1_OPENING_TARGET : r.dailyQuota;
+    set('#bc-served', `${r.servedToday} / ${targetServed}`);
     const carryPart = this.carriedCount > 0 ? ` · CARRY: ${this.carriedCount}/${Math.min(6, r.carryCapacity)}` : '';
     set('#bc-queue-hint', `QUEUE: ${r.queue.length}${carryPart}`);
+
+    const sadeBtn = this.hudEl.querySelector('#bc-sade-role') as HTMLElement | null;
+    if (sadeBtn) {
+      const lbl =
+        this.social.sadeRole === 'counter'
+          ? 'SADE: COUNTER'
+          : this.social.sadeRole === 'restock'
+            ? 'SADE: RESTOCK'
+            : 'SADE: CALM QUEUE';
+      if (sadeBtn.textContent !== lbl) sadeBtn.textContent = lbl;
+    }
+
+    const fuelEl = this.hudEl.querySelector('#bc-fuel') as HTMLElement | null;
+    if (fuelEl) {
+      const showFuel = r.nepaOut || this.social.generatorFuel < 45;
+      fuelEl.style.display = showFuel ? 'inline-flex' : 'none';
+      if (showFuel) {
+        fuelEl.textContent = `⛽ ${Math.round(this.social.generatorFuel)}%`;
+        fuelEl.classList.toggle('bc-pill--danger', this.social.generatorFuel < 20);
+      }
+    }
+
+    const closeBtn = this.hudEl.querySelector('#bc-close-day') as HTMLElement | null;
+    if (closeBtn) {
+      const canClose = this.shiftPhase === 'live' && r.servedToday >= 4 && !r.ended;
+      closeBtn.style.display = canClose ? 'inline-flex' : 'none';
+    }
 
     // Monotonic Lagos trading clock synced to today's trading hours
     const hoursSpec = r.tradingHoursSpec;
@@ -1226,7 +1482,7 @@ export class Sim3DApp {
 
   private paintTriageDock(): void {
     const front = this.run.queue[0];
-    if (!front || !this.stage.isFrontCustomerAtCounter(front.id)) {
+    if (this.shiftPhase !== 'live' || !front || !this.stage.isFrontCustomerAtCounter(front.id)) {
       if (this.renderedPromptKey !== '') {
         this.clearTriageDock();
       }
@@ -1241,7 +1497,15 @@ export class Sim3DApp {
 
     if (this.renderedPromptKey !== key) {
       this.renderedPromptKey = key;
-      const prompt = buildTriagePrompt(front, this.run.revenueMultiplier, { enableSymptomConsult: true });
+      const regProfile = this.social.regulars[front.name];
+      const loyalty = regularLoyaltyBadge(regProfile);
+      const prompt = buildTriagePrompt(front, this.run.revenueMultiplier, {
+        enableSymptomConsult: true,
+        enableCounselCheck: true,
+        isTrustedRegular: Boolean(loyalty?.isTrustedForPos),
+        regularBadge: loyalty?.label,
+        day1Step: this.run.day === 1 ? this.run.servedToday : undefined,
+      });
       this.currentPrompt = prompt;
       const needsRestock = stock < prompt.itemsNeeded;
 
@@ -1250,6 +1514,7 @@ export class Sim3DApp {
           <div class="triage-tray-top">
             <div class="triage-tray-who">
               <span class="triage-badge triage-badge--${prompt.scenario}">${prompt.scenarioBadge}</span>
+              ${prompt.regularBadge ? `<span class="triage-regular-pill">${prompt.regularBadge}</span>` : ''}
               <span class="triage-name">${front.name}</span>
               <span class="triage-quote-inline">“${prompt.quote}”</span>
             </div>
@@ -1348,10 +1613,25 @@ export class Sim3DApp {
     this.theatreHost.classList.add('open');
     this.syncBottomVisibility();
     soundFx.playActSting?.();
-    this.cleanupTheatre = mountStoryTheatre(this.theatreHost, beat, (choiceId) => {
-      this.closeStoryTheatre();
-      onResolved(choiceId);
+    const turns = buildDialogueTurns(beat, {
+      day: this.run.day,
+      debt: this.run.debt,
+      trust: this.run.trust,
+      clues: this.run.clues,
+      sadePromise: this.run.storyFlag('sadePromise'),
+      collectorPaid: this.run.storyFlag('collectorPaid'),
+      rivalOpen: this.run.rivalOpen,
+      agencyRaidCompleted: this.run.agencyRaidCompleted,
     });
+    this.cleanupTheatre = mountStoryTheatre(
+      this.theatreHost,
+      beat,
+      (choiceId) => {
+        this.closeStoryTheatre();
+        onResolved(choiceId);
+      },
+      turns
+    );
   }
 
   private closeStoryTheatre(): void {
@@ -1366,12 +1646,83 @@ export class Sim3DApp {
 
   private openStoryModal(beat: StoryBeat): void {
     this.openStoryTheatreBeat(beat, (choiceId) => {
+      applyStoryChoiceToCast(this.social, beat.id, choiceId);
       this.run.ackStory(beat.id, choiceId);
+      // If Day 24 sting fired with <3 clues, give the player a tense emergency lead (fresh Dele drop!)
+      if (beat.id === 'agency_sting' && choiceId === 'launch_sting' && this.run.clues < 3) {
+        (this.run.state as { counterfeitCrate?: { productId: string; unitCost: number; day: number } | null }).counterfeitCrate = {
+          productId: 'prd_malaguard_forte',
+          unitCost: 900,
+          day: this.run.day,
+        };
+        this.spawnRoomPop('DANJUMA TIP: DELE’S VAN JUST PULLED UP!', 0.46, 0.34, '#38bdf8');
+      }
       saveRun(this.run);
+      saveSocialState(this.social);
       this.stage.spawnBurst(0.46, 0.36, '#fbbf24', 12);
       this.paintHud();
       this.paintShelfRack();
       if (this.shiftPhase === 'prep') this.paintMorningPrepDock();
+    });
+  }
+
+  private openHumanFalloutConfrontation(): void {
+    const f = this.social.pendingFallout;
+    if (!f) return;
+    this.social.pendingFallout = null;
+    this.social.falloutCount += 1;
+    const isFake = f.kind === 'counterfeit';
+    const falloutBeat: StoryBeat = {
+      id: `fallout_${this.social.falloutCount}`,
+      act: this.run.act,
+      day: this.run.day,
+      speaker: 'sade',
+      speakerName: 'Sade',
+      kicker: `BODE THOMAS FALLOUT · DAY ${this.run.day}`,
+      title: isFake
+        ? `${f.customerName} returns holding crumbled chalk tablets`
+        : `${f.customerName} had a severe reaction to unprescribed Rx`,
+      body: isFake
+        ? [
+            `“Pharmacist! My child’s fever didn’t break all night — I broke open the tablet from your counter and it crumbled like chalk!”`,
+            `Sade whispers quietly: “That came from Dele’s cheap carton, Chris. The whole queue is listening.”`,
+          ]
+        : [
+            `“That strong antibiotic you sold me without a doctor’s paper sent me straight to Randle clinic with rashes!”`,
+            `Sade looks down at the register. “Make it right now, Christiana — before Bode Thomas stops trusting this counter.”`,
+          ],
+      choices: [
+        {
+          id: 'refund_make_right',
+          label: 'Refund ₦8,000 & replace with verified stock honestly',
+          hint: '−₦8,000 cash · −2 Trust (limits street damage)',
+        },
+        {
+          id: 'deny_it',
+          label: 'Deny responsibility and protect the till',
+          hint: 'Keep cash · −10 Trust · regular turns hostile',
+        },
+      ],
+    };
+
+    this.openStoryTheatreBeat(falloutBeat, (choiceId) => {
+      if (choiceId === 'refund_make_right') {
+        const refund = Math.min(8000, this.run.cash);
+        this.run.spendCash(refund);
+        this.run.adjustTrust(-2);
+        recordRegularInteraction(this.social, f.customerName, 'kind');
+        adjustCastStanding(this.social, 'sade', 2, 'Took responsibility honestly when a bad pack hurt a patient.');
+        this.spawnRoomPop('REFUNDED & REPLACED HONESTLY · −2 TRUST', 0.48, 0.34, '#fbbf24');
+      } else {
+        this.run.adjustTrust(-10);
+        recordRegularInteraction(this.social, f.customerName, 'harmed');
+        adjustCastStanding(this.social, 'sade', -4, 'Denied responsibility when a patient came back harmed.');
+        soundFx.playBuzz?.();
+        this.spawnRoomPop('STREET OUTRAGE! −10 TRUST', 0.48, 0.34, '#f87171');
+      }
+      saveRun(this.run);
+      saveSocialState(this.social);
+      this.paintHud();
     });
   }
 
@@ -1406,9 +1757,17 @@ export class Sim3DApp {
       },
       onAccept: () => {
         this.run.resolveCounterfeitCrate('accept');
+        adjustCastStanding(this.social, 'dele', 4, 'Quietly shelved his cut-price carton.');
+        adjustCastStanding(this.social, 'danjuma', -4, 'Accepted unverified cut-price cartons.');
+        this.social.pendingFallout = {
+          kind: 'counterfeit',
+          customerName: 'Mama Ngozi',
+          dayTriggered: this.run.day,
+        };
         saveRun(this.run);
+        saveSocialState(this.social);
         soundFx.playBuzz?.();
-        this.spawnRoomPop('SHELVED CUT-PRICE STOCK · AUDIT RISK!', 0.26, 0.52, '#f97316');
+        this.spawnRoomPop('SHELVED CUT-PRICE STOCK · FALLOUT RISK!', 0.26, 0.52, '#f97316');
         this.closeModal();
         this.paintHud();
         this.paintShelfRack();
@@ -1589,12 +1948,32 @@ export class Sim3DApp {
               .join('')
           : `<div class="sim-row"><div><b>Investigation Open</b><div style="font-size:0.76rem;color:#cbd5e1">Watch for Mr. Dele’s cut-price delivery crates starting Day 5. Refuse suspicious stock to gather 3 clues for the NAFDAC sting.</div></div></div>`
       }
-      <div class="sim-modal-kicker" style="margin-top:6px">BODE THOMAS CAST</div>
+      <div class="sim-modal-kicker" style="margin-top:6px">BODE THOMAS CAST STANDINGS</div>
       ${dossiers
-        .map(
-          (d) =>
-            `<div class="sim-row"><div><b>${d.name}</b> (${d.role})<div style="font-size:0.74rem;color:#cbd5e1">${d.note}</div></div><span style="color:#fbbf24;font-weight:700;font-size:0.72rem">${d.standing}</span></div>`
-        )
+        .map((d) => {
+          const castKey = d.speaker as CastKey;
+          const score = this.social.castScores[castKey] ?? 0;
+          const standing = standingLabelFor(score);
+          const customNote = this.social.castNotes[castKey];
+          const color =
+            standing === 'ALLY'
+              ? '#34d399'
+              : standing === 'RESPECTFUL'
+                ? '#38bdf8'
+                : standing === 'WARY'
+                  ? '#fbbf24'
+                  : '#f87171';
+          return `<div class="sim-row"><div><b>${d.name}</b> (${d.role})<div style="font-size:0.74rem;color:#cbd5e1">${customNote ?? d.note}</div></div><span style="color:${color};font-weight:800;font-size:0.72rem;white-space:nowrap">${standing} (${score >= 0 ? '+' : ''}${score})</span></div>`;
+        })
+        .join('')}
+      <div class="sim-modal-kicker" style="margin-top:6px">RETURNING BODE THOMAS REGULARS</div>
+      ${Object.values(this.social.regulars)
+        .filter((reg) => reg.visits > 0 || reg.affinity >= 3)
+        .slice(0, 6)
+        .map((reg) => {
+          const badge = regularLoyaltyBadge(reg);
+          return `<div class="sim-row"><div><b>${reg.name}</b> (${reg.role})<div style="font-size:0.72rem;color:#cbd5e1">${reg.visits} visit${reg.visits === 1 ? '' : 's'} · ${reg.creditsHonored} credit book${reg.creditsHonored === 1 ? '' : 's'}</div></div><span style="color:#fde68a;font-weight:700;font-size:0.7rem">${badge?.label ?? 'NEIGHBOUR'}</span></div>`;
+        })
         .join('')}
     `);
     this.modalHost.querySelector('#m-close')?.addEventListener('click', () => this.closeModal());

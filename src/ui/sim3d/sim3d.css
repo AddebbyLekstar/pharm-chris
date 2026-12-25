@@ -341,6 +341,47 @@
   color: #fff;
   animation: nepaPulse 0.9s infinite;
 }
+.bc-pill--btn {
+  pointer-events: auto;
+  cursor: pointer;
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+  transition: transform 0.1s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.bc-pill--btn:hover {
+  transform: translateY(-1px);
+  border-color: #fbbf24;
+  background: rgba(52, 36, 26, 0.94);
+}
+.bc-pill--close {
+  border-color: rgba(251, 191, 36, 0.7);
+  background: rgba(180, 83, 9, 0.72);
+  color: #fffbeb;
+}
+.triage-badge--counsel_check {
+  background: rgba(20, 184, 166, 0.22);
+  color: #99f6e4;
+  border-color: rgba(45, 212, 191, 0.55);
+}
+.triage-regular-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.54rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+.st-card--chris {
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.st-speaker-pill--chris {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+}
 
 /* ---------- Mid-Screen Left Shelf Strip (Compact — Leaves 90% of Floor Wide Open) ---------- */
 .bc-mid-overlay {

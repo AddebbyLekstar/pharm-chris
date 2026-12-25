@@ -713,6 +713,13 @@ export type RunEvent =
   | { type: 'credit_repaid'; customerName: string; amount: number }
   | { type: 'save_due' };
 
+const FEMALE_CUSTOMER_NAMES = [
+  ['Mama Ngozi', 'Neighbourhood matriarch'],
+  ['Nurse Ify', 'Clinic nurse'],
+  ['Bukola', 'Mother of two'],
+  ['Iya Basira', 'Market trader'],
+];
+
 const CUSTOMER_NAMES = [
   ['Mama Ngozi', 'Neighbourhood matriarch'],
   ['Emeka', 'Okada rider'],
@@ -1223,7 +1230,9 @@ export class StoreRun {
     const product = this.needsExactBrand(archetype) && preferredPool.length
       ? preferredPool.reduce((best, p) => (p.baseRetail > best.baseRetail ? p : best), preferredPool[0])
       : this.pickWeighted(pool, archetype.preferredCategory);
-    const [name, title] = CUSTOMER_NAMES[Math.floor(this.rng.next() * CUSTOMER_NAMES.length)];
+    const namePool =
+      archetype.id === 'aunty' || archetype.id === 'mama' ? FEMALE_CUSTOMER_NAMES : CUSTOMER_NAMES;
+    const [name, title] = namePool[Math.floor(this.rng.next() * namePool.length)];
     const trustFactor = 1 + (this.s.trust - 50) / 400; // 0.875 .. 1.125
     const items = this.rollBasketSize(archetype);
     // Per-item price carries the archetype's buying power: bulk buyers pay a
@@ -2308,6 +2317,14 @@ export class StoreRun {
     if (bonusCash > 0) {
       this.s.cash += Math.round(bonusCash);
     }
+  }
+
+  /** Deducts an operational cash expense (e.g., generator petrol or honest customer refund). */
+  public spendCash(amount: number): boolean {
+    const cost = Math.max(0, Math.round(amount));
+    if (this.s.cash < cost) return false;
+    this.s.cash -= cost;
+    return true;
   }
 
   /** The player's day-90 choice. Ignored once the season is already resolved. */

@@ -146,4 +146,28 @@ describe('TriageDirector.buildTriagePrompt', () => {
     }
     expect(foundConsult).toBe(true);
   });
+
+  it('produces pharmacist counsel_check prompts, curated Day 1 steps, and stranger-only POS bounce risk', () => {
+    const cust = makeCustomer({ id: 'c_day1_test', archetype: 'regular' });
+    // Day 1 curated steps 0..5 walk through standard -> haggle -> symptom -> pos -> counsel -> standard
+    expect(buildTriagePrompt(cust, 1.0, { day1Step: 0 }).scenario).toBe('standard');
+    expect(buildTriagePrompt(cust, 1.0, { day1Step: 1 }).scenario).toBe('haggle');
+    expect(buildTriagePrompt(cust, 1.0, { day1Step: 2 }).scenario).toBe('symptom_consult');
+    expect(buildTriagePrompt(cust, 1.0, { day1Step: 3 }).scenario).toBe('pos_lag');
+    const counsel = buildTriagePrompt(cust, 1.0, { day1Step: 4 });
+    expect(counsel.scenario).toBe('counsel_check');
+    expect(counsel.options.filter((o) => o.diagnosisMatch === 'correct').length).toBe(1);
+    expect(counsel.options.filter((o) => o.diagnosisMatch === 'wrong').length).toBe(1);
+
+    // Trusted regulars never bounce POS transfers; strangers can bounce
+    let strangerBounceSeen = false;
+    for (let i = 0; i < 40; i++) {
+      const c = makeCustomer({ id: `c_pos_risk_${i}`, archetype: 'runner' });
+      const trustedPrompt = buildTriagePrompt(c, 1.0, { day1Step: 3, isTrustedRegular: true });
+      expect(trustedPrompt.posWillBounce).toBe(false);
+      const strangerPrompt = buildTriagePrompt(c, 1.0, { day1Step: 3, isTrustedRegular: false });
+      if (strangerPrompt.posWillBounce) strangerBounceSeen = true;
+    }
+    expect(strangerBounceSeen).toBe(true);
+  });
 });
