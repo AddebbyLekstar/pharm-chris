@@ -83,7 +83,7 @@ describe('Day 1 Script & Sequence - Full Verification', () => {
     expect(result.fractionalUnits).toBe(4);
     expect(result.cashDelta).toBe(200);
     expect(result.trustDelta).toBe(2); // Brief: Fitted to wallet / unit dispensing gives Trust +2
-    expect(result.customerDialogue.text).toContain('correct guy');
+    expect(result.customerDialogue.text).toContain('correct Pharmacist');
 
     const state = engine.getState();
     expect(state.cash).toBe(initialCash + 200);

@@ -1,6 +1,6 @@
 import { PharmChrisEngine } from './engine';
 import { EndgameOutcome, InspectionResult } from './types';
-import { EmployeeRole, LicenseTier, ShelfCategory, StoreRun, TradingHours } from './progression';
+import { EmployeeRole, LicenseTier, RUN_CONFIG, ShelfCategory, StoreRun, TradingHours } from './progression';
 
 /**
  * Deterministic season bot.
@@ -172,7 +172,7 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
     return result;
   };
 
-  while (!run.ended && run.day <= 90) {
+  while (!run.ended && run.day <= RUN_CONFIG.seasonLength) {
     const hours = chooseTradingHours(run, policy);
     run.setTradingHours(hours);
     hoursUsed[hours] += 1;
@@ -180,11 +180,15 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
 
     if (run.ended) break;
 
-    // Morning delivery. Dele's couriers turn up every fifth day with a 40%-off
-    // crate; the pharmacist either verifies the scratch code or shelves it blind.
-    if (run.day % 5 === 0) {
+    if (run.nepaOut && !run.generatorOn && policy.strategy !== 'idle') {
+      run.pullStartGenerator();
+    }
+
+    // Morning delivery. Dele's couriers turn up every 3rd day; the pharmacist
+    // either verifies the MAS scratch code or shelves it blind.
+    if (run.day % 3 === 0) {
       engine.beginTradingDay();
-      engine.receiveDelivery(policy.acceptCounterfeit || run.day % 10 === 0 ? 'dele' : 'okonkwo');
+      engine.receiveDelivery(policy.acceptCounterfeit || run.day % 6 === 0 ? 'dele' : 'okonkwo');
       if (policy.useMas) {
         engine.scratchMasCode(100);
         const response = engine.verifyMasCode();
@@ -204,22 +208,13 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
       if (res.clue) run.addClue(1);
     }
 
-    // Board inspections: day 45, plus a follow-up on day 75 if a strike is live.
-    if (run.day >= 45 && !inspections.some((i) => i.day === 45)) inspect(45);
-    if (run.day >= 75 && run.state.boardViolations > 0 && !inspections.some((i) => i.day === 75)) inspect(75);
+    // Board inspections: day 15 (Act II), plus a follow-up on day 25 (Act III) if a strike is live.
+    if (run.day >= 15 && !inspections.some((i) => i.day === 15)) inspect(15);
+    if (run.day >= 25 && run.state.boardViolations > 0 && !inspections.some((i) => i.day === 25)) inspect(25);
 
-    // Agency raid window.
-    if (run.day >= 70 && !raid && run.clues >= 7) {
-      const result = engine.executeAgencyRaid(run.clues);
-      const reward = run.applyAgencyReward(result.debtRelief);
-      run.adjustTrust(result.trustBonus);
-      raid = {
-        day: run.day,
-        clues: result.cluesSubmitted,
-        debtRelief: reward.toDebt,
-        cashReward: reward.toCash,
-      };
-    }
+    // Agency raid window: handled through the Day 24 story beat (`agency_sting`)
+    // when a non-idle compliant player has logged at least 3 clues.
+    const raidBefore = run.agencyRaidCompleted;
 
     if (run.ended) break;
 
@@ -232,24 +227,42 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
     if (!shiftClosed) run.endDay();
     if (run.ended) break;
 
-    // The story spine is part of the shipped game: a bot that ignores it would be
-    // proving a different, easier season. It reads every card the day it appears,
-    // pays the collector whenever the till can carry it, and stalls when it cannot.
+    // Play every story beat with a sensible choice for this policy.
     let guard = 0;
     while (run.pendingStory && guard++ < 4) {
       const beat = run.pendingStory;
-      const choice = beat.choices?.length
-        ? run.cash > 400_000
-          ? 'pay'
-          : 'stall'
-        : undefined;
+      let choice: string | undefined;
+      if (beat.choices?.length) {
+        if (beat.id === 'collector_call') {
+          choice = run.cash > 260_000 && policy.strategy !== 'idle' ? 'pay' : 'stall';
+        } else if (beat.id === 'dele_pitch') {
+          choice = policy.acceptCounterfeit ? 'buy_cheap' : 'inspect_and_log';
+        } else if (beat.id === 'agency_sting') {
+          choice =
+            policy.strategy !== 'idle' && !policy.acceptCounterfeit && run.clues >= 3 && policy.targetDebtRemaining === 0
+              ? 'launch_sting'
+              : 'stay_out';
+        } else {
+          choice = beat.choices[0].id;
+        }
+      }
+      const debtBefore = run.debt;
+      const cashBefore = run.cash;
       if (!run.ackStory(beat.id, choice)) break;
+      if (!raidBefore && run.agencyRaidCompleted && !raid) {
+        raid = {
+          day: run.day,
+          clues: run.clues,
+          debtRelief: Math.max(0, debtBefore - run.debt),
+          cashReward: Math.max(0, run.cash - cashBefore),
+        };
+      }
     }
 
     invest(run, policy);
   }
 
-  // Day 90: cover what the player intends to cover, then make the choice.
+  // Final day: cover what the player intends to cover, then make the stay/leave choice.
   if (!run.ended) {
     const payable = Math.max(0, run.debt - policy.targetDebtRemaining);
     run.payDebt(Math.min(run.cash, payable));
@@ -266,7 +279,7 @@ export function playSeason(policy: SeasonPolicy = DEFAULT_POLICY): SeasonTrace {
     seed: policy.seed,
     strategy: policy.strategy,
     ending,
-    daysPlayed: Math.min(run.day, 90),
+    daysPlayed: Math.min(run.day, RUN_CONFIG.seasonLength),
     finalDebt,
     originalDebt,
     debtRepaid: Math.max(0, originalDebt - finalDebt),

@@ -21,12 +21,12 @@ describe('story beats drive the season', () => {
     const run = StoreRun.create();
     raw(run).day = 2;
     expect(run.pendingStory?.id).toBe('sade_stays');
-    run.ackStory('sade_stays');
+    run.ackStory('sade_stays', 'promise_stay');
 
-    raw(run).day = 9;
+    raw(run).day = 4;
     expect(run.pendingStory?.id).toBe('greencross_opens');
 
-    run.ackStory('greencross_opens');
+    run.ackStory('greencross_opens', 'hold_margin');
     expect(run.pendingStory).toBeNull();
     expect(run.storySeen).toContain('greencross_opens');
   });
@@ -34,7 +34,7 @@ describe('story beats drive the season', () => {
   it('never opens a card before its day, and never twice', () => {
     const run = StoreRun.create();
     expect(run.pendingStory).toBeNull(); // day 1 has no beat
-    expect(run.ackStory('ultimatum')).toBeNull();
+    expect(run.ackStory('ultimatum', 'pledge_legacy')).toBeNull();
     expect(beatForDay(2, [])?.id).toBe('sade_stays');
     expect(beatForDay(2, ['sade_stays'])).toBeNull();
   });
@@ -44,31 +44,31 @@ describe('story beats drive the season', () => {
     const before = run.spawnInterval;
     const marginBefore = run.revenueMultiplier;
 
-    raw(run).day = 9;
-    run.ackStory('greencross_opens');
+    raw(run).day = 4;
+    run.ackStory('greencross_opens', 'hold_margin');
 
     expect(run.spawnInterval).toBeGreaterThan(before);
     expect(run.spawnInterval / before).toBeCloseTo(RUN_CONFIG.rivalArrivalPenalty, 3);
     expect(marginBefore / run.revenueMultiplier).toBeCloseTo(1 / RUN_CONFIG.rivalRevenuePenalty, 3);
   });
 
-  it('the fever puts antimalarials in every basket for six days', () => {
+  it('the fever puts antimalarials in every basket for the surge duration', () => {
     const run = StoreRun.create();
-    raw(run).day = 13;
+    raw(run).day = 11;
     const before = run.spawnInterval;
-    raw(run).day = 14;
-    run.ackStory('fever_season');
+    raw(run).day = 12;
+    run.ackStory('fever_season', 'stock_legit');
 
     expect(run.feverActive).toBe(true);
     expect(run.spawnInterval).toBeLessThan(before);
 
-    raw(run).day = 21; // day 20 is the last fever day
+    raw(run).day = 12 + RUN_CONFIG.feverDurationDays + 1;
     expect(run.feverActive).toBe(false);
   });
 
   it('collector: paying moves naira off the debt, stalling costs interest', () => {
     const paid = StoreRun.create();
-    raw(paid).day = 30;
+    raw(paid).day = 10;
     raw(paid).cash = 500_000;
     const debtBefore = paid.debt;
     paid.ackStory('collector_call', 'pay');
@@ -76,21 +76,21 @@ describe('story beats drive the season', () => {
     expect(paid.cash).toBe(500_000 - RUN_CONFIG.collectorDemand);
 
     const stalled = StoreRun.create();
-    raw(stalled).day = 30;
+    raw(stalled).day = 10;
     const trustBefore = stalled.trust;
     const stalledDebt = stalled.debt;
     stalled.ackStory('collector_call', 'stall');
     expect(stalled.trust).toBe(trustBefore - 3);
     expect(stalled.debt).toBe(stalledDebt); // the interest lands later, not now
 
-    raw(stalled).day = 45;
-    stalled.ackStory('interest_due');
+    raw(stalled).day = 16;
+    stalled.ackStory('interest_due', 'just_listen');
     expect(stalled.debt).toBe(stalledDebt + RUN_CONFIG.collectorInterest);
   });
 
   it('paying the collector never takes the last of the cash', () => {
     const run = StoreRun.create();
-    raw(run).day = 30;
+    raw(run).day = 10;
     raw(run).cash = 100_000; // less than the demand
     run.ackStory('collector_call', 'pay');
     expect(run.cash).toBe(30_000);
@@ -99,59 +99,89 @@ describe('story beats drive the season', () => {
 
   it('a choice beat cannot be dismissed without a choice', () => {
     const run = StoreRun.create();
-    raw(run).day = 30;
+    raw(run).day = 10;
     expect(run.ackStory('collector_call')).toBeNull();
     expect(run.storySeen).not.toContain('collector_call');
   });
 
   it('the price war bites unless goodwill shields it', () => {
     const weak = StoreRun.create();
-    raw(weak).day = 60;
+    raw(weak).day = 21;
     raw(weak).trust = 40;
-    weak.ackStory('price_war');
+    weak.ackStory('price_war', 'rally_street');
     expect(weak.priceWarActive).toBe(true);
     expect(weak.revenueMultiplier).toBeLessThan(RUN_CONFIG.rivalRevenuePenalty);
 
     const loved = StoreRun.create();
-    raw(loved).day = 60;
+    raw(loved).day = 21;
     raw(loved).trust = 70;
-    loved.ackStory('price_war');
+    loved.ackStory('price_war', 'rally_street');
     expect(loved.priceWarActive).toBe(false);
     expect(loved.storyFlag('priceWarShield')).toBe(1);
-    expect(loved.trust).toBe(73);
+    expect(loved.trust).toBe(74);
   });
 
   it('a beat missed offline is still owed, and surfaces late', () => {
     const run = StoreRun.create();
-    raw(run).day = 35; // past the day-30 collector card without ever reading it
-    // The unread queue is played in order, so nothing is skipped: the day-2 card
-    // comes first, then each beat in turn, and the collector's day finally arrives.
+    raw(run).day = 11; // past the day-10 collector card without ever reading it
     const queue: string[] = [];
     for (let i = 0; i < 8; i++) {
       const beat = run.pendingStory;
       if (!beat) break;
       queue.push(beat.id);
-      if (beat.choices?.length) break; // choice beats wait for the player
-      run.ackStory(beat.id);
+      if (beat.id === 'collector_call') break;
+      run.ackStory(beat.id, beat.choices?.[0]?.id);
     }
-    expect(queue).toEqual(['sade_stays', 'greencross_opens', 'fever_season', 'collector_call']);
-    expect(run.pendingStory!.day).toBe(30); // the card keeps the day it belongs to
-    // Reading it late must still apply the decision, not swallow it.
+    expect(queue).toEqual(['sade_stays', 'greencross_opens', 'visa_countdown', 'collector_call']);
+    expect(run.pendingStory!.day).toBe(10);
     const before = run.debt;
     raw(run).cash = 500_000;
     run.ackStory('collector_call', 'pay');
     expect(run.debt).toBe(before - RUN_CONFIG.collectorDemand);
-    // The next card is day 45's; it is not owed yet on day 35.
     expect(run.pendingStory).toBeNull();
   });
 
-  it('every beat has a speaker, a day inside the season and something to change', () => {
+  it('every beat has a speaker, a day inside the season, choices, and something to change', () => {
     for (const beat of STORY_BEATS) {
       expect(beat.day).toBeGreaterThan(1);
       expect(beat.day).toBeLessThanOrEqual(RUN_CONFIG.seasonLength);
-      expect(beat.body.length).toBeGreaterThanOrEqual(3);
+      expect(beat.body.length).toBeGreaterThanOrEqual(2);
+      expect(beat.choices?.length).toBeGreaterThanOrEqual(2);
       expect(beat.effect || beat.choices?.length).toBeTruthy();
     }
+  });
+
+  it('NEPA blackout warms fridge until generator pull-start cools it', () => {
+    const run = StoreRun.create();
+    raw(run).day = 5;
+    raw(run).servedToday = Math.ceil(run.dailyQuota * 0.45);
+    const events = run.tick(1);
+    expect(events.some((e) => e.type === 'nepa_out')).toBe(true);
+    expect(run.nepaOut).toBe(true);
+    const warmStart = run.fridgeTemp;
+    run.tick(1);
+    expect(run.fridgeTemp).toBeGreaterThan(warmStart);
+
+    const gen = run.pullStartGenerator();
+    expect(gen.ok).toBe(true);
+    expect(run.generatorOn).toBe(true);
+    const beforeCool = run.fridgeTemp;
+    run.tick(1);
+    expect(run.fridgeTemp).toBeLessThan(beforeCool);
+  });
+
+  it('counter triage choices actually mutate trust, compliance, and credit book', () => {
+    const run = StoreRun.create();
+    stage(run);
+    const res = run.resolveCounterTriage('credit');
+    expect(res.ok).toBe(true);
+    expect(res.trustDelta).toBe(5);
+    expect(run.state.creditBook.length).toBe(1);
+
+    stage(run);
+    const rx = run.resolveCounterTriage('unprescribed_rx_sell');
+    expect(rx.ok).toBe(true);
+    expect(run.complianceAuditInputs().hasPoisonRegisterLogged).toBe(false);
   });
 });
 

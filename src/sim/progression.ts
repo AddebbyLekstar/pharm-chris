@@ -25,7 +25,14 @@ export type { ShelfCategory } from './types';
  *   capacity, staff, floor space -> repeat, with the 90-day debt clock running.
  */
 
-import { STORY_BEATS, StoryBeat } from './story';
+import {
+  STORY_BEATS,
+  StoryBeat,
+  MorningBulletin,
+  actForDay,
+  morningBulletinForDay,
+  nepaRiskForDay,
+} from './story';
 
 export const PRODUCTS: Product[] = rawProducts as Product[];
 export const PRODUCTS_BY_ID = new Map<string, Product>(PRODUCTS.map((p) => [p.id, p]));
@@ -138,10 +145,10 @@ export const EMPLOYEES: Record<EmployeeRole, EmployeeSpec> = {
   },
   cleaner: {
     role: 'cleaner',
-    name: 'Sade the Shop Assistant',
+    name: 'Bola the Floor Hand',
     hireCost: 12000,
     dailyWage: 1500,
-    description: 'Keeps the floor clean: slower patience decay, steadier trust, fewer walk-outs.',
+    description: 'Keeps the terrazzo clean and cools tempers: slower patience decay, steadier trust.',
     rate: 1,
     maxCount: 1,
   },
@@ -227,7 +234,7 @@ export const EXPANSIONS: ExpansionSpec[] = [
 ];
 
 export const RUN_CONFIG = {
-  seasonLength: 90,
+  seasonLength: 30,
   startingCash: 150000,
   startingDebt: 4200000,
   startingTrust: 50,
@@ -238,8 +245,10 @@ export const RUN_CONFIG = {
   /** Wall-clock seconds a full trading day models, for the hour-of-day crowd mix. */
   shiftSeconds: 180,
   minSpawnInterval: 1.6,
-  startingShelfStock: 4,
+  startingShelfStock: 6,
   startingCarry: 5,
+  /** Multi-pack Lagos household pricing scale calibrated for a punchy 30-day season. */
+  shiftScaleMultiplier: 2.5,
   /** Fraction of the day's net profit paid to Chief Okonkwo. The rest is working capital. */
   debtServiceShare: 0.6,
   /** Every Nth day is a rush: arrivals double and prices carry a bonus. */
@@ -247,7 +256,7 @@ export const RUN_CONFIG = {
   rushSpawnMultiplier: 0.55,
   rushRevenueMultiplier: 1.15,
   /** Counterfeit delivery arrives on these days (1-indexed season days). */
-  counterfeitDays: [6, 22, 41, 63, 80],
+  counterfeitDays: [5, 11, 14, 18, 22, 26],
   /** Offline earnings cap: storage-model, like the benchmark's sawmill. */
   offlineBaseHours: 4,
   offlineHoursPerStaff: 2,
@@ -271,7 +280,7 @@ export const RUN_CONFIG = {
   /** A fever in the estate: more traffic, and antimalarials in everyone's basket. */
   feverArrivalBonus: 0.85,
   feverDemandMultiplier: 3,
-  feverDurationDays: 6,
+  feverDurationDays: 4,
   /** The evening rush inside a single day, once the day is past halfway. */
   rushWindowAtQuotaShare: 0.55,
   rushWindowDuration: 18,
@@ -279,11 +288,19 @@ export const RUN_CONFIG = {
   rushWindowRevenueBonus: 1.12,
   /** GreenCross price war. */
   priceWarRevenueHit: 0.92,
-  priceWarDays: 10,
-  /** Okonkwo's collector. */
+  priceWarDays: 5,
+  /** Okonkwo's collector (Chidi). */
   collectorDemand: 150000,
   collectorInterest: 80000,
   ultimatumDebtShare: 0.4,
+  /** NEPA power cuts & cold-chain fridge dynamics. */
+  generatorFuelCost: 4500,
+  fridgeNormalTemp: 4,
+  fridgeSpoilTemp: 10,
+  fridgeWarmRate: 0.42,
+  fridgeCoolRate: 1.4,
+  /** Grey-market fast-van wholesale discount. */
+  deleDiscountMultiplier: 0.65,
 } as const;
 
 /**
@@ -402,6 +419,9 @@ export interface RunStats {
   debtRepaid: number;
   rushHours: number;
   counterfeitAccepted: number;
+  unprescribedRxSold: number;
+  coldChainSpoiled: number;
+  triageResolved: number;
   /** Served/lost split per archetype: the receipt for a day's crowd. */
   archetypeServed: Record<CustomerArchetypeId, number>;
   archetypeLost: Record<CustomerArchetypeId, number>;
@@ -459,6 +479,25 @@ export interface PendingCash {
   amount: number;
 }
 
+export type SupplierMode = 'verified' | 'dele_fast';
+
+export interface CreditBookEntry {
+  customerName: string;
+  amount: number;
+  dueDay: number;
+}
+
+export type TriageAction =
+  | 'dispense'
+  | 'cut_price'
+  | 'fractional'
+  | 'credit'
+  | 'unprescribed_rx_sell'
+  | 'unprescribed_rx_refuse'
+  | 'pos_trust'
+  | 'pos_hold'
+  | 'decline';
+
 export interface RunSnapshot {
   saveVersion: 2;
   createdAt: number;
@@ -512,6 +551,18 @@ export interface RunSnapshot {
   tradingHours: TradingHours;
   /** Fatigue carried into today (0..2): shorter fuses if the shop is unstaffed. */
   fatigue: number;
+  /** Wholesale supplier chosen at morning shutter: verified distributor vs Dele's cheap van. */
+  supplierMode: SupplierMode;
+  /** NEPA grid blackout currently active during the shift. */
+  nepaOut: boolean;
+  /** Outdoor generator running to cover a blackout. */
+  generatorOn: boolean;
+  /** Cold-chain fridge temperature in °C (normal 4°C, spoils at 10°C). */
+  fridgeTemp: number;
+  /** Neighbourhood credit book entries that pay back on future mornings. */
+  creditBook: CreditBookEntry[];
+  /** True once Inspector Danjuma's NAFDAC sting dismantled Dele's ring. */
+  agencyRaidCompleted: boolean;
 }
 
 export type PriceStance = 'under' | 'fair' | 'premium';
@@ -656,6 +707,10 @@ export type RunEvent =
   | { type: 'season_ended'; report: EndgameReport }
   | { type: 'rush_window'; seconds: number; reason: 'quota' | 'market_day' }
   | { type: 'trading_hours_set'; hours: TradingHours; quote: TradingHoursQuote }
+  | { type: 'nepa_out' }
+  | { type: 'generator_started'; fuelCost: number }
+  | { type: 'cold_chain_spoiled'; lost: number }
+  | { type: 'credit_repaid'; customerName: string; amount: number }
   | { type: 'save_due' };
 
 const CUSTOMER_NAMES = [
@@ -681,6 +736,8 @@ export class StoreRun {
   private rushWindowFired = false;
   /** Market days are announced once, at open, not once per frame. */
   private marketDayAnnounced = false;
+  /** NEPA outage fires at most once per trading day. */
+  private nepaTriggeredToday = false;
 
   private constructor(snapshot: RunSnapshot, seed: number) {
     this.s = snapshot;
@@ -738,6 +795,9 @@ export class StoreRun {
         debtRepaid: 0,
         rushHours: 0,
         counterfeitAccepted: 0,
+        unprescribedRxSold: 0,
+        coldChainSpoiled: 0,
+        triageResolved: 0,
         archetypeServed: emptyArchetypeTally(),
         archetypeLost: emptyArchetypeTally(),
       },
@@ -754,6 +814,12 @@ export class StoreRun {
       priceStance: 'fair',
       tradingHours: 'standard',
       fatigue: 0,
+      supplierMode: 'verified',
+      nepaOut: false,
+      generatorOn: false,
+      fridgeTemp: RUN_CONFIG.fridgeNormalTemp,
+      creditBook: [],
+      agencyRaidCompleted: false,
     };
     const run = new StoreRun(snapshot, seed);
     run.recomputeQuota();
@@ -776,6 +842,68 @@ export class StoreRun {
 
   public get day(): number {
     return this.s.day;
+  }
+
+  public get act(): 1 | 2 | 3 {
+    return actForDay(this.s.day);
+  }
+
+  public get morningBulletin(): MorningBulletin {
+    return morningBulletinForDay(this.s.day);
+  }
+
+  public get nepaOut(): boolean {
+    return Boolean(this.s.nepaOut);
+  }
+
+  public get generatorOn(): boolean {
+    return Boolean(this.s.generatorOn);
+  }
+
+  public get fridgeTemp(): number {
+    return this.s.fridgeTemp ?? RUN_CONFIG.fridgeNormalTemp;
+  }
+
+  public get supplierMode(): SupplierMode {
+    return this.s.supplierMode ?? 'verified';
+  }
+
+  public setSupplierMode(mode: SupplierMode): SupplierMode {
+    this.s.supplierMode = mode === 'dele_fast' ? 'dele_fast' : 'verified';
+    return this.s.supplierMode;
+  }
+
+  public get agencyRaidCompleted(): boolean {
+    return Boolean(this.s.agencyRaidCompleted || this.storyFlag('agencySting') > 0);
+  }
+
+  /** Pull-start the outdoor generator during a NEPA blackout. */
+  public pullStartGenerator(): { ok: boolean; fuelCost: number; reason?: 'not_out' | 'running' } {
+    if (!this.s.nepaOut) return { ok: false, fuelCost: 0, reason: 'not_out' };
+    if (this.s.generatorOn) return { ok: false, fuelCost: 0, reason: 'running' };
+    const fuelCost = this.s.cash >= RUN_CONFIG.generatorFuelCost ? RUN_CONFIG.generatorFuelCost : 0;
+    this.s.cash -= fuelCost;
+    this.s.stats.overhead += fuelCost;
+    this.s.generatorOn = true;
+    this.emit({ type: 'generator_started', fuelCost });
+    return { ok: true, fuelCost };
+  }
+
+  /** Real compliance state derived from how the player actually ran the shop. */
+  public complianceAuditInputs(): {
+    hasLicenseDisplayed: boolean;
+    superintendentPresent: boolean;
+    hasPoisonRegisterLogged: boolean;
+    hasColdChainLogs: boolean;
+    hasUnsegregatedFakeStock: boolean;
+  } {
+    return {
+      hasLicenseDisplayed: true,
+      superintendentPresent: true,
+      hasPoisonRegisterLogged: (this.s.stats.unprescribedRxSold ?? 0) === 0,
+      hasColdChainLogs: (this.s.stats.coldChainSpoiled ?? 0) === 0,
+      hasUnsegregatedFakeStock: this.s.stats.counterfeitAccepted > 0,
+    };
   }
 
   public get trust(): number {
@@ -1100,7 +1228,9 @@ export class StoreRun {
     const items = this.rollBasketSize(archetype);
     // Per-item price carries the archetype's buying power: bulk buyers pay a
     // little less each and take more; the runner pays for the speed.
-    const unitPrice = Math.round(product.baseRetail * trustFactor * archetype.valueFactor);
+    const unitPrice = Math.round(
+      product.baseRetail * RUN_CONFIG.shiftScaleMultiplier * trustFactor * archetype.valueFactor
+    );
     const revenue = unitPrice * items;
     const budget = Math.round(revenue * 1.15);
     const isVip = this.rng.next() < 0.08 && this.s.licenses.length >= 2;
@@ -1170,7 +1300,7 @@ export class StoreRun {
   }
 
   public get rivalOpen(): boolean {
-    return this.storyFlag('rivalOpen') > 0;
+    return this.storyFlag('rivalOpen') > 0 && !this.agencyRaidCompleted;
   }
 
   /** Fever week: arrivals up and antimalarials in every basket, until the end of `feverUntil`. */
@@ -1303,6 +1433,8 @@ export class StoreRun {
     if (this.rivalOpen) m *= RUN_CONFIG.rivalRevenuePenalty;
     if (this.priceWarActive) m *= RUN_CONFIG.priceWarRevenueHit;
     if (this.rushWindowActive || this.lateEveningActive) m *= RUN_CONFIG.rushWindowRevenueBonus;
+    if (this.storyFlag('finalRushBoost') > 0 && this.s.day >= 27) m *= 1.15;
+    if (this.storyFlag('finalDayBoost') > 0 && this.s.day >= 30) m *= 1.15;
     return m;
   }
 
@@ -1338,26 +1470,35 @@ export class StoreRun {
 
   private applyStoryEffect(effect: StoryBeat['effect'] | 'collector_stalled', choiceId?: string): void {
     switch (effect) {
-      case 'rival_open':
-        this.s.storyFlags.rivalOpen = this.s.day;
-        break;
-      case 'fever_season':
-        this.s.storyFlags.feverUntil = this.s.day + RUN_CONFIG.feverDurationDays;
-        break;
-      case 'price_war': {
-        this.s.storyFlags.priceWarUntil = this.s.day + RUN_CONFIG.priceWarDays;
-        // Goodwill is the only defence a single shop has against a chain.
-        if (this.s.trust >= 60) {
-          this.s.storyFlags.priceWarShield = 1;
-          this.s.trust = Math.min(100, this.s.trust + 3);
+      case 'sade_stays':
+        this.s.storyFlags.sadeStays = this.s.day;
+        if (choiceId === 'honest_japa') {
+          this.s.cash += 20000;
+          this.s.trust = Math.min(100, this.s.trust + 1);
+          this.s.storyFlags.sadePromise = 2;
         } else {
-          this.s.storyFlags.priceWarShield = 0;
+          this.s.trust = Math.min(100, this.s.trust + 4);
+          this.s.storyFlags.sadePromise = 1;
         }
         break;
-      }
+      case 'rival_open':
+        this.s.storyFlags.rivalOpen = this.s.day;
+        if (choiceId === 'community_pledge') {
+          this.s.priceStance = 'under';
+          this.s.trust = Math.min(100, this.s.trust + 4);
+        }
+        break;
+      case 'visa_countdown':
+        this.s.storyFlags.visaCountdown = this.s.day;
+        if (choiceId === 'cash_only') {
+          this.s.cash += 25000;
+          this.s.trust = Math.max(0, this.s.trust - 3);
+        } else {
+          this.s.storyFlags.creditBookOpen = 1;
+          this.s.trust = Math.min(100, this.s.trust + 5);
+        }
+        break;
       case 'collector_paid': {
-        // He takes what is there, but never the last of it: a payment that leaves
-        // the shop unable to restock is a loss dressed as a heroic choice.
         const demand = Math.min(RUN_CONFIG.collectorDemand, this.s.debt, Math.floor(this.s.cash * 0.7));
         this.s.cash -= demand;
         this.s.debt -= demand;
@@ -1369,6 +1510,28 @@ export class StoreRun {
         this.s.storyFlags.interestDue = RUN_CONFIG.collectorInterest;
         this.s.trust = Math.max(0, this.s.trust - 3);
         break;
+      case 'fever_season':
+        this.s.storyFlags.feverUntil = this.s.day + RUN_CONFIG.feverDurationDays;
+        if (choiceId === 'ride_demand') {
+          this.s.priceStance = 'premium';
+          this.s.cash += 30000;
+          this.s.trust = Math.max(0, this.s.trust - 4);
+        } else {
+          this.s.shelves.antimalarial = Math.min(this.shelfCapacity, this.s.shelves.antimalarial + 6);
+          this.s.trust = Math.min(100, this.s.trust + 3);
+        }
+        break;
+      case 'dele_pitch':
+        this.s.storyFlags.delePitch = this.s.day;
+        if (choiceId === 'buy_cheap') {
+          this.s.shelves.antimalarial = Math.min(this.shelfCapacity, this.s.shelves.antimalarial + 8);
+          this.s.stats.counterfeitAccepted += 1;
+          this.s.trust = Math.max(0, this.s.trust - 6);
+        } else {
+          this.addClue(1);
+          this.s.trust = Math.min(100, this.s.trust + 3);
+        }
+        break;
       case 'interest_paid': {
         const due = this.s.storyFlags.interestDue ?? 0;
         if (due > 0 && !this.s.storyFlags.collectorPaid) {
@@ -1376,20 +1539,71 @@ export class StoreRun {
           this.s.originalDebt += due;
         }
         this.s.storyFlags.interestDue = 0;
+        if (choiceId === 'buy_invoice' && this.s.cash >= 20000) {
+          this.s.cash -= 20000;
+          this.addClue(1);
+        }
         break;
       }
-      case 'sade_stays':
-        // The street sees the same counter girl behind the same counter: goodwill.
-        this.s.trust = Math.min(100, this.s.trust + 2);
-        this.s.storyFlags.sadeStays = this.s.day;
+      case 'fifth_line_truth':
+        this.s.storyFlags.fifthLineTruth = this.s.day;
+        if (choiceId === 'keep_quiet') {
+          this.s.cash += 45000;
+          this.s.trust = Math.max(0, this.s.trust - 2);
+        } else {
+          this.addClue(1);
+          this.s.storyFlags.dossierActive = 1;
+          this.s.trust = Math.min(100, this.s.trust + 4);
+        }
+        break;
+      case 'price_war': {
+        this.s.storyFlags.priceWarUntil = this.s.day + RUN_CONFIG.priceWarDays;
+        if (choiceId === 'take_rebate') {
+          this.s.cash += 120000;
+          this.s.trust = Math.max(0, this.s.trust - 8);
+          this.s.storyFlags.priceWarShield = 0;
+        } else if (this.s.trust >= 60) {
+          this.s.storyFlags.priceWarShield = 1;
+          this.s.trust = Math.min(100, this.s.trust + 4);
+        } else {
+          this.s.storyFlags.priceWarShield = 0;
+        }
+        break;
+      }
+      case 'agency_sting':
+        if (choiceId === 'launch_sting') {
+          if (this.s.clues >= 3) {
+            this.s.storyFlags.agencySting = this.s.day;
+            this.s.agencyRaidCompleted = true;
+            this.applyAgencyReward(650000);
+            this.s.trust = Math.min(100, this.s.trust + 12);
+            this.s.storyFlags.priceWarShield = 1;
+          } else {
+            this.s.trust = Math.min(100, this.s.trust + 3);
+          }
+        }
         break;
       case 'ultimatum':
         this.s.storyFlags.ultimatum = this.s.day;
+        if (choiceId === 'negotiate_exit') {
+          this.s.storyFlags.cleanExit = 1;
+        } else {
+          this.s.storyFlags.finalRushBoost = 1;
+          this.s.trust = Math.min(100, this.s.trust + 4);
+        }
+        break;
+      case 'boarding_pass':
+        this.s.storyFlags.boardingPass = this.s.day;
+        if (choiceId === 'quiet_farewell') {
+          this.s.trust = Math.min(100, this.s.trust + 6);
+        } else {
+          this.s.storyFlags.finalDayBoost = 1;
+          this.s.trust = Math.min(100, this.s.trust + 3);
+        }
         break;
       default:
         break;
     }
-    void choiceId;
   }
 
   // ---------------------------------------------------------------- rush
@@ -1444,6 +1658,33 @@ export class StoreRun {
       this.emit({ type: 'rush_window', seconds: this.tradingHoursSpec.rushWindowSeconds, reason: 'quota' });
     }
 
+    // 0b. NEPA power-cut simulation: humid / high-risk Lagos afternoons can drop
+    //     the grid mid-shift, warming the cold-chain fridge until you pull-start
+    //     the outdoor generator.
+    if (!this.nepaTriggeredToday && this.s.day >= 5 && this.dayProgress >= 0.38) {
+      const risk = nepaRiskForDay(this.s.day);
+      if (risk === 'high' || (risk === 'medium' && this.s.day % 2 === 1)) {
+        this.nepaTriggeredToday = true;
+        this.s.nepaOut = true;
+        this.s.generatorOn = false;
+        this.emit({ type: 'nepa_out' });
+      }
+    }
+    if (this.s.nepaOut && !this.s.generatorOn) {
+      this.s.fridgeTemp = Math.min(14, (this.s.fridgeTemp ?? RUN_CONFIG.fridgeNormalTemp) + RUN_CONFIG.fridgeWarmRate * step);
+      if (this.s.fridgeTemp >= RUN_CONFIG.fridgeSpoilTemp && this.s.shelves.cold_chain > 0) {
+        const lost = this.spoilColdChain(0.35);
+        this.s.stats.coldChainSpoiled = (this.s.stats.coldChainSpoiled ?? 0) + 1;
+        this.s.fridgeTemp = RUN_CONFIG.fridgeNormalTemp + 2;
+        if (lost > 0) this.emit({ type: 'cold_chain_spoiled', lost });
+      }
+    } else if ((this.s.fridgeTemp ?? RUN_CONFIG.fridgeNormalTemp) > RUN_CONFIG.fridgeNormalTemp) {
+      this.s.fridgeTemp = Math.max(
+        RUN_CONFIG.fridgeNormalTemp,
+        (this.s.fridgeTemp ?? RUN_CONFIG.fridgeNormalTemp) - RUN_CONFIG.fridgeCoolRate * step
+      );
+    }
+
     // 1. Customer arrivals, capped by the day's quota and the queue.
     this.spawnTimer += step;
     if (this.spawnTimer >= this.spawnInterval) {
@@ -1461,12 +1702,13 @@ export class StoreRun {
     // faster, which is the counterweight that makes the extra 18% a decision.
     const stancePatience = PRICE_STANCE[this.s.priceStance].patience;
     const hoursPatience = this.patienceDrain;
+    const blackoutHeat = this.s.nepaOut && !this.s.generatorOn ? 1.18 : 1;
     for (let i = this.s.queue.length - 1; i >= 0; i--) {
       const c = this.s.queue[i];
       // Warmup: the first seconds of a day belong to the player getting oriented,
       // not to the queue. Trust used to bleed before the player could move.
       if (this.dayClock > RUN_CONFIG.patienceWarmupSeconds) {
-        c.patience -= (step * cleanerDamping * hoursPatience) / stancePatience;
+        c.patience -= (step * cleanerDamping * hoursPatience * blackoutHeat) / stancePatience;
       }
       if (c.patience <= 0) {
         this.s.queue.splice(i, 1);
@@ -1567,13 +1809,17 @@ export class StoreRun {
     if (!this.licensedProducts.some((p) => p.id === product.id)) return { ok: false, reason: 'none' };
     const category = shelfCategoryOf(product);
     if (this.s.shelves[category] >= this.shelfCapacity) return { ok: false, reason: 'capacity' };
-    if (this.s.cash < product.baseCost) return { ok: false, reason: 'cash' };
+    const unitCost =
+      this.s.supplierMode === 'dele_fast' && category !== 'cold_chain'
+        ? Math.round(product.baseCost * RUN_CONFIG.deleDiscountMultiplier)
+        : product.baseCost;
+    if (this.s.cash < unitCost) return { ok: false, reason: 'cash' };
 
-    this.s.cash -= product.baseCost;
-    this.s.stats.cogs += product.baseCost;
-    this.s.carriedBoxes.push({ productId: product.id, cost: product.baseCost });
-    this.emit({ type: 'box_loaded', productId: product.id, cost: product.baseCost });
-    return { ok: true, productId: product.id, cost: product.baseCost };
+    this.s.cash -= unitCost;
+    this.s.stats.cogs += unitCost;
+    this.s.carriedBoxes.push({ productId: product.id, cost: unitCost });
+    this.emit({ type: 'box_loaded', productId: product.id, cost: unitCost });
+    return { ok: true, productId: product.id, cost: unitCost };
   }
 
   /** Player drops the carried box matching `category` onto that shelf. */
@@ -1642,6 +1888,102 @@ export class StoreRun {
     this.emit({ type: 'customer_served', customer: front, revenue, productId: front.productId });
 
     return { ok: true, customer: front, revenue };
+  }
+
+  /**
+   * Resolves an interactive counter triage / negotiation moment with the front
+   * customer so player decisions genuinely mutate cash, trust, compliance,
+   * credit-book repayments, and queue patience.
+   */
+  public resolveCounterTriage(
+    action: TriageAction,
+    offeredPrice?: number
+  ): { ok: boolean; revenue: number; trustDelta: number; note: string } {
+    if (this.s.ended) return { ok: false, revenue: 0, trustDelta: 0, note: '' };
+    const front = this.s.queue[0];
+    if (!front) return { ok: false, revenue: 0, trustDelta: 0, note: '' };
+
+    if (action === 'decline') {
+      this.s.queue.shift();
+      this.s.stats.customersLost += 1;
+      this.s.trust = Math.max(0, this.s.trust - 2);
+      this.emit({ type: 'customer_lost', customer: front, reason: 'price' });
+      return { ok: true, revenue: 0, trustDelta: -2, note: 'TURNED AWAY' };
+    }
+
+    const available = this.s.shelves[front.category];
+    const consumeStock = (units: number) => {
+      this.s.shelves[front.category] = Math.max(0, available - units);
+    };
+
+    let revenue: number = Math.round(front.revenue * this.revenueMultiplier);
+    let trustDelta: number = RUN_CONFIG.saleTrustGain;
+    let note = 'DISPENSED';
+
+    if (action === 'cut_price') {
+      revenue = Math.max(200, Math.round(offeredPrice ?? revenue * 0.8));
+      trustDelta = 3;
+      note = 'FAIR DEAL · +3 TRUST';
+      consumeStock(Math.min(available, front.items));
+    } else if (action === 'fractional') {
+      revenue = Math.max(600, Math.round(revenue * 0.55));
+      trustDelta = 4;
+      note = 'HALF BLISTER · +4 TRUST';
+      consumeStock(Math.min(available, 1));
+    } else if (action === 'credit') {
+      const creditAmount = Math.max(2000, Math.round(revenue * 1.15));
+      revenue = Math.round(revenue * 0.35);
+      trustDelta = 5;
+      this.s.creditBook.push({
+        customerName: front.name,
+        amount: creditAmount,
+        dueDay: this.s.day + 2,
+      });
+      note = `CREDIT BOOK · +₦${creditAmount.toLocaleString()} IN 2D`;
+      consumeStock(Math.min(available, front.items));
+    } else if (action === 'unprescribed_rx_sell') {
+      revenue = Math.round(revenue * 1.9);
+      trustDelta = -4;
+      this.s.stats.unprescribedRxSold = (this.s.stats.unprescribedRxSold ?? 0) + 1;
+      note = 'RX SOLD NO SCRIPT · AUDIT RISK!';
+      consumeStock(Math.min(available, front.items));
+    } else if (action === 'unprescribed_rx_refuse') {
+      revenue = Math.round(revenue * 0.55);
+      trustDelta = 4;
+      note = 'ETHICAL OTC · +4 TRUST';
+      consumeStock(Math.min(available, 1));
+    } else if (action === 'pos_trust') {
+      trustDelta = 3;
+      note = 'TRUSTED ALERT · +3 TRUST';
+      consumeStock(Math.min(available, front.items));
+    } else if (action === 'pos_hold') {
+      trustDelta = -1;
+      for (let i = 1; i < this.s.queue.length; i++) {
+        this.s.queue[i].patience = Math.max(1, this.s.queue[i].patience - 3.5);
+      }
+      note = 'POS CONFIRMED · QUEUE WAITED';
+      consumeStock(Math.min(available, front.items));
+    } else {
+      if (typeof offeredPrice === 'number' && offeredPrice > 0) {
+        revenue = Math.round(offeredPrice);
+      }
+      consumeStock(Math.min(available, front.items));
+    }
+
+    this.s.queue.shift();
+    this.s.servedToday += 1;
+    this.s.stats.customersServed += 1;
+    this.s.stats.triageResolved = (this.s.stats.triageResolved ?? 0) + 1;
+    this.s.stats.archetypeServed[front.archetype] = (this.s.stats.archetypeServed[front.archetype] ?? 0) + 1;
+    this.s.stats.revenue += revenue;
+    this.s.trust = Math.max(0, Math.min(100, this.s.trust + trustDelta));
+
+    if (revenue > 0) {
+      this.s.pendingCash.push({ id: front.id, amount: revenue });
+      this.emit({ type: 'cash_dropped', id: front.id, amount: revenue });
+    }
+    this.emit({ type: 'customer_served', customer: front, revenue, productId: front.productId });
+    return { ok: true, revenue, trustDelta, note };
   }
 
   /** Wholesale value of everything on the shelves, at the cheapest licensed cost. */
@@ -1892,6 +2234,23 @@ export class StoreRun {
       this.s.stats.rushHours += 1;
     }
     this.spawnTimer = 0;
+    this.nepaTriggeredToday = false;
+    this.s.nepaOut = false;
+    this.s.generatorOn = false;
+    this.s.fridgeTemp = RUN_CONFIG.fridgeNormalTemp;
+    // Settle any matured neighbourhood credit book entries at morning open.
+    if (this.s.creditBook?.length) {
+      const remaining: CreditBookEntry[] = [];
+      for (const entry of this.s.creditBook) {
+        if (entry.dueDay <= this.s.day) {
+          this.s.cash += entry.amount;
+          this.emit({ type: 'credit_repaid', customerName: entry.customerName, amount: entry.amount });
+        } else {
+          remaining.push(entry);
+        }
+      }
+      this.s.creditBook = remaining;
+    }
     this.s.counterfeitCrate = this.maybeCounterfeitCrate();
 
     // Day 90 closes the season, but the stay/leave choice belongs to the player:
@@ -2034,7 +2393,7 @@ export class StoreRun {
       isPremisesSealed: this.s.isPremisesSealed,
       sealedReason: this.s.sealedReason,
       activeShocks: [],
-      agencyRaidCompleted: false,
+      agencyRaidCompleted: this.agencyRaidCompleted,
       milestonesTriggered: [],
       inspectionHistory: [],
     };

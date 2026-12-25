@@ -39,34 +39,32 @@ describe('90-day season proof', () => {
   it('a solvent run clears everything it owes and keeps a cash buffer', () => {
     const t = traceFor('STAYED_SOLVENT');
     expect(t.finalDebt).toBe(0);
-    // The collector's interest can push the obligation past the 4.2M it opened at.
-    // The claim the proof makes is that a solvent run clears whatever it ended up
-    // owing — not that the number never moves.
     expect(t.originalDebt).toBeGreaterThanOrEqual(RUN_CONFIG.startingDebt);
     expect(t.debtRepaid).toBe(t.originalDebt);
     expect(t.finalCash).toBeGreaterThan(0);
-    expect(t.customersServed).toBeGreaterThan(2000);
+    expect(t.customersServed).toBeGreaterThan(700);
     expect(t.licences).toBeGreaterThanOrEqual(3);
   });
 
   it('plays the story spine, so the proof is of the shipped game', () => {
     const t = traceFor('STAYED_SOLVENT');
-    expect(t.storySeen.length).toBe(7);
+    expect(t.storySeen.length).toBe(12);
     expect(t.storySeen).toContain('collector_call');
     expect(t.storySeen).toContain('price_war');
+    expect(t.storySeen).toContain('agency_sting');
   });
 
   it('fires the Agency raid and books its debt relief', () => {
     const t = traceFor('STAYED_SOLVENT');
     expect(t.raid).not.toBeNull();
-    expect(t.raid!.clues).toBeGreaterThanOrEqual(7);
+    expect(t.raid!.clues).toBeGreaterThanOrEqual(3);
     expect(t.raid!.debtRelief + t.raid!.cashReward).toBeGreaterThan(0);
   });
 
   it('runs MAS checks against the 3-a-day allowance without throwing', () => {
     const t = traceFor('STAYED_SOLVENT');
-    expect(t.masChecks).toBeGreaterThan(10);
-    expect(t.masChecks).toBeLessThanOrEqual(18);
+    expect(t.masChecks).toBeGreaterThanOrEqual(8);
+    expect(t.masChecks).toBeLessThanOrEqual(15);
   });
 
   it('the compliant shop passes inspection; the sloppy one is sealed on the second strike', () => {

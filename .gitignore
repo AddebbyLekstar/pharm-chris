@@ -20,3 +20,6 @@ gate-*.json
 
 # Pulled four-box evidence and rig-sheet captures live outside the bundle
 instabox-proof/
+
+# Blender backup files
+*.blend1

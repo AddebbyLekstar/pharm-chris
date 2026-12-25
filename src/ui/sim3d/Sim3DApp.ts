@@ -1,0 +1,1354 @@
+import './sim3d.css';
+import {
+  DayReport,
+  EMPLOYEES,
+  EmployeeRole,
+  PRICE_STANCE,
+  PriceStance,
+  PRODUCTS_BY_ID,
+  RUN_CONFIG,
+  ShelfCategory,
+  shelfCategoryOf,
+  StoreRun,
+  SupplierMode,
+  TRADING_HOURS_IDS,
+  TradingHours,
+  TriageAction,
+  UPGRADES,
+  UpgradeId,
+} from '../../sim/progression';
+import { ACT_TITLES, SPEAKER_ROLE, StoryBeat, buildCasebook, isRainyDay } from '../../sim/story';
+import { clearSave, loadRun, saveRun, settleOffline } from '../../sim/save';
+import { soundFx } from '../../audio/sfx';
+import { lagosMusic } from '../../audio/music';
+import { EndgameReport } from '../../sim/types';
+import { IllustratedStage, ROOM_ZONES } from './IllustratedStage';
+import { buildTriagePrompt, TriagePrompt } from './TriageDirector';
+
+type CamMode = 'diorama' | 'closeup';
+
+interface AutoTask {
+  kind: 'restock' | 'serve' | 'generator';
+  category?: ShelfCategory;
+  phase: 'to_dock' | 'to_shelf' | 'to_counter' | 'to_gen';
+  pathSetForPhase?: string;
+  pendingAction?: TriageAction;
+  pendingCustomerId?: string;
+}
+
+const SHELF_META: ReadonlyArray<{
+  cat: ShelfCategory;
+  short: string;
+  label: string;
+  color: string;
+  zoneId: string;
+}> = [
+  { cat: 'analgesic',    short: 'PAIN',    label: 'ANALGESICS',    color: '#10b981', zoneId: 'shelf_analgesic' },
+  { cat: 'antimalarial', short: 'MALARIA', label: 'ANTIMALARIALS', color: '#ea580c', zoneId: 'shelf_antimalarial' },
+  { cat: 'antibiotic',   short: 'RX',      label: 'ANTIBIOTICS',   color: '#3b82f6', zoneId: 'shelf_antibiotic' },
+  { cat: 'cold_chain',   short: 'COLD',    label: 'COLD-CHAIN',    color: '#06b6d4', zoneId: 'shelf_cold_chain' },
+];
+
+const money = (n: number): string => `₦${Math.round(n).toLocaleString('en-NG')}`;
+const compact = (n: number): string => {
+  const abs = Math.abs(n);
+  if (abs >= 1e6) return `₦${(n / 1e6).toFixed(2)}M`;
+  if (abs >= 1e5) return `₦${Math.round(n / 1e3)}k`;
+  return money(n);
+};
+
+export function formatLagosClock(
+  progress: number,
+  opensAt = 9,
+  closesAt = 21
+): { time: string; period: string } {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const spanHours = Math.max(1, closesAt - opensAt);
+  const totalMins = Math.round(opensAt * 60 + clamped * spanHours * 60);
+  const h24 = Math.floor(totalMins / 60) % 24;
+  const mins = totalMins % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const time = `${h12}:${mins.toString().padStart(2, '0')} ${suffix}`;
+  const period = h24 < 12 ? 'MORNING' : h24 < 17 ? 'AFTERNOON' : 'EVENING';
+  return { time, period };
+}
+
+export class Sim3DApp {
+  public readonly root: HTMLElement;
+  public run: StoreRun;
+
+  private stage: IllustratedStage;
+  private hudEl: HTMLElement;
+  private triageHost: HTMLElement;
+  private rackHost: HTMLElement;
+  private popLayer: HTMLElement;
+  private modalHost: HTMLElement;
+
+  private camMode: CamMode = 'diorama';
+  private keys: Record<string, boolean> = {};
+  private moveGoal: { gx: number; gy: number } | null = null;
+  private autoTask: AutoTask | null = null;
+  private activeZoneId: string | null = null;
+  private hoveredZoneId: string | null = null;
+
+  private stamina = 100;
+  private isSprinting = false;
+  private streak = 0;
+  private dayElapsedSec = 0;
+
+  private currentPrompt: TriagePrompt | null = null;
+  private renderedPromptKey = '';
+
+  private paused = false;
+  private blockingModal = false;
+  private actionCooldown = 0;
+  private storyShownFor: string | null = null;
+  private counterfeitShown = false;
+  private endingPrompted = false;
+  private hudAccum = 0;
+  private lastTs = 0;
+  private audioUnlocked = false;
+  private rafId: number | null = null;
+  private destroyed = false;
+  private cleanupListeners: Array<() => void> = [];
+
+  private get carriedCount(): number {
+    return this.run.state.carriedBoxes.length;
+  }
+
+  private carriedCountFor(cat: ShelfCategory): number {
+    let count = 0;
+    for (const box of this.run.state.carriedBoxes) {
+      const prod = PRODUCTS_BY_ID.get(box.productId);
+      if (prod && shelfCategoryOf(prod) === cat) count += 1;
+    }
+    return count;
+  }
+
+  private firstCarriedCategory(): ShelfCategory | null {
+    for (const box of this.run.state.carriedBoxes) {
+      const prod = PRODUCTS_BY_ID.get(box.productId);
+      if (prod) return shelfCategoryOf(prod);
+    }
+    return null;
+  }
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    const loaded = loadRun();
+    this.run = loaded.run ?? StoreRun.create();
+    if (loaded.run && loaded.savedAt) settleOffline(this.run, loaded.savedAt);
+    this.dayElapsedSec = Math.min(
+      RUN_CONFIG.shiftSeconds * 0.9,
+      (this.run.servedToday / Math.max(1, this.run.dailyQuota)) * RUN_CONFIG.shiftSeconds
+    );
+
+    this.root.innerHTML = '';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'sim3d-root';
+    this.root.appendChild(wrapper);
+
+    const canvasHost = document.createElement('div');
+    canvasHost.className = 'sim3d-canvas-host';
+    wrapper.appendChild(canvasHost);
+
+    this.popLayer = document.createElement('div');
+    this.popLayer.className = 'pop-layer';
+    wrapper.appendChild(this.popLayer);
+
+    this.hudEl = document.createElement('div');
+    this.hudEl.className = 'sim3d-hud';
+    this.hudEl.innerHTML = this.hudMarkup();
+    wrapper.appendChild(this.hudEl);
+
+    this.rackHost = this.hudEl.querySelector('#shelf-rack') as HTMLElement;
+    this.triageHost = this.hudEl.querySelector('#triage-dock') as HTMLElement;
+
+    this.modalHost = document.createElement('div');
+    this.modalHost.className = 'sim-modal-host';
+    wrapper.appendChild(this.modalHost);
+
+    this.stage = new IllustratedStage(canvasHost);
+
+    this.bindEvents(canvasHost);
+    this.paintHud();
+    this.paintShelfRack();
+
+    this.lastTs = performance.now();
+    const loop = (ts: number) => {
+      if (this.destroyed) return;
+      const dt = Math.min(0.08, Math.max(0.001, (ts - this.lastTs) / 1000));
+      this.lastTs = ts;
+      this.tick(dt);
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    for (const off of this.cleanupListeners) off();
+    this.cleanupListeners = [];
+    this.root.innerHTML = '';
+  }
+
+  private hudMarkup(): string {
+    return `
+      <div class="bc-top">
+        <div class="bc-left-stack">
+          <div class="bc-scoreboard">
+            <div class="bc-brand"><span>+</span> PHARM CHRIS</div>
+            <div class="bc-cell"><div class="bc-k">Cash</div><div class="bc-v bc-v--cash" id="bc-cash">₦0</div></div>
+            <div class="bc-cell"><div class="bc-k">Debt</div><div class="bc-v bc-v--debt" id="bc-debt">₦4.2M</div></div>
+            <div class="bc-cell"><div class="bc-k">Day</div><div class="bc-v bc-v--day" id="bc-day">1 / ${RUN_CONFIG.seasonLength}</div></div>
+            <div class="bc-cell"><div class="bc-k">Trust</div><div class="bc-v bc-v--trust" id="bc-trust">50</div></div>
+            <div class="bc-cell"><div class="bc-k">Served</div><div class="bc-v" id="bc-served">0 / 28</div></div>
+          </div>
+          <div class="bc-status-pills">
+            <div class="bc-pill" id="bc-clock">8:00 AM · MORNING</div>
+            <div class="bc-pill bc-pill--streak" id="bc-streak" style="display:none">🔥 STREAK ×2</div>
+            <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">⚡ RUSH HOUR · +15%</div>
+            <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">❄️ FRIDGE 4.0°C</div>
+          </div>
+        </div>
+
+        <div class="bc-right-stack">
+          <div class="bc-controls">
+            <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">⚡ NEPA OUT · START GEN (G)</button>
+            <button type="button" class="bc-btn" id="bc-cam">VIEW · DIORAMA</button>
+            <button type="button" class="bc-btn" id="bc-music">♪ MUSIC ON</button>
+            <button type="button" class="bc-btn" id="bc-casebook">CASEBOOK (J)</button>
+            <button type="button" class="bc-btn bc-btn--accent" id="bc-invest">INVEST (I)</button>
+          </div>
+          <!-- Docked cleanly at top-right so doorway, iron gate & outdoor generator stay 100% unobstructed! -->
+          <div class="triage-dock" id="triage-dock"></div>
+        </div>
+      </div>
+
+      <div class="bc-mid-overlay">
+        <div class="shelf-rack" id="shelf-rack"></div>
+      </div>
+
+      <div class="bc-bottom">
+        <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · G GEN · WASD / CLICK FLOOR</div>
+        <div class="bc-objective"><span class="bc-dot"></span><span id="bc-obj-text">Welcome to Bode Thomas — greet your first patient!</span></div>
+        <div class="bc-keys-hint" id="bc-queue-hint">QUEUE: 0</div>
+      </div>
+    `;
+  }
+
+  private unlockAudio(): void {
+    if (this.audioUnlocked) return;
+    this.audioUnlocked = true;
+    lagosMusic.start();
+  }
+
+  private bindEvents(canvasHost: HTMLElement): void {
+    const onResize = () => this.stage.resize();
+    const onKeyDown = (e: KeyboardEvent) => {
+      this.unlockAudio();
+      this.keys[e.code] = true;
+      if (e.code === 'Escape' && !this.blockingModal) this.closeModal();
+      if (this.modalHost.classList.contains('open')) return;
+
+      if (e.code === 'Digit1' || e.code === 'Space' || e.code === 'KeyE') {
+        if (this.tryTriageKey('1')) {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (e.code === 'Digit2') {
+        if (this.tryTriageKey('2')) return;
+      }
+      if (e.code === 'Digit3') {
+        if (this.tryTriageKey('3')) return;
+      }
+      if (e.code === 'Digit4') {
+        if (this.tryTriageKey('4')) return;
+      }
+      if (e.code === 'KeyR') {
+        const front = this.run.queue[0];
+        this.startSmartRestock(front && this.isCategoryLicensed(front.category) ? front.category : this.lowestStockCategory());
+        return;
+      }
+
+      if (e.code === 'KeyC') this.toggleCamera();
+      if (e.code === 'KeyM') this.toggleMusic();
+      if (e.code === 'KeyJ') this.openCasebook();
+      if (e.code === 'KeyI' || e.code === 'KeyB') this.openInvestment();
+      if (e.code === 'KeyG') this.dispatchGeneratorRun(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys[e.code] = false;
+    };
+    const onPageHide = () => saveRun(this.run);
+
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pagehide', onPageHide);
+    this.cleanupListeners.push(
+      () => window.removeEventListener('resize', onResize),
+      () => window.removeEventListener('keydown', onKeyDown),
+      () => window.removeEventListener('keyup', onKeyUp),
+      () => window.removeEventListener('pagehide', onPageHide)
+    );
+
+    this.modalHost.addEventListener('click', (e) => {
+      if (e.target === this.modalHost && !this.blockingModal) {
+        this.closeModal();
+      }
+    });
+
+    canvasHost.addEventListener('pointermove', (e) => {
+      const z = this.stage.zoneAtClient(e.clientX, e.clientY);
+      this.hoveredZoneId = z?.id ?? null;
+      canvasHost.style.cursor = z ? 'pointer' : 'default';
+    });
+
+    canvasHost.addEventListener('pointerdown', (e) => {
+      this.unlockAudio();
+      if (this.paused) return;
+      const zone = this.stage.zoneAtClient(e.clientX, e.clientY);
+      if (zone?.id === 'generator') {
+        this.dispatchGeneratorRun(true);
+        return;
+      }
+      if (zone?.category && this.isCategoryLicensed(zone.category)) {
+        this.startSmartRestock(zone.category);
+        return;
+      }
+      const pt = this.stage.clientToRoom(e.clientX, e.clientY);
+      if (pt) {
+        this.autoTask = null;
+        this.moveGoal = this.stage.setPlayerDestination(pt.gx, pt.gy);
+        soundFx.playTap?.();
+      }
+    });
+
+    this.hudEl.querySelector('#bc-cam')?.addEventListener('click', () => this.toggleCamera());
+    this.hudEl.querySelector('#bc-music')?.addEventListener('click', () => this.toggleMusic());
+    this.hudEl.querySelector('#bc-casebook')?.addEventListener('click', () => this.openCasebook());
+    this.hudEl.querySelector('#bc-invest')?.addEventListener('click', () => this.openInvestment());
+    this.hudEl.querySelector('#bc-nepa')?.addEventListener('click', () => this.dispatchGeneratorRun(true));
+  }
+
+  private isCategoryLicensed(cat: ShelfCategory): boolean {
+    return this.run.productsForShelf(cat).length > 0;
+  }
+
+  private lowestStockCategory(): ShelfCategory {
+    let best: ShelfCategory = 'analgesic';
+    let bestLevel = Infinity;
+    for (const meta of SHELF_META) {
+      if (!this.isCategoryLicensed(meta.cat)) continue;
+      const lvl = this.run.shelfLevels[meta.cat] ?? 0;
+      if (lvl < bestLevel) {
+        bestLevel = lvl;
+        best = meta.cat;
+      }
+    }
+    return best;
+  }
+
+  private startSmartRestock(cat: ShelfCategory): void {
+    if (!this.isCategoryLicensed(cat)) {
+      this.openInvestment();
+      return;
+    }
+    soundFx.playDashWhoosh?.();
+    const maxCarry = Math.min(6, this.run.carryCapacity);
+    const haveForCat = this.carriedCountFor(cat);
+    const shelfNeed = Math.max(0, this.run.shelfCapacity - (this.run.shelfLevels[cat] ?? 0));
+    let targetCat: ShelfCategory = cat;
+    let startPhase: 'to_dock' | 'to_shelf' = 'to_dock';
+
+    if (haveForCat > 0 && (this.carriedCount >= maxCarry || haveForCat >= Math.max(1, shelfNeed))) {
+      startPhase = 'to_shelf';
+    } else if (this.carriedCount >= maxCarry) {
+      const heldCat = this.firstCarriedCategory();
+      if (heldCat) {
+        targetCat = heldCat;
+        startPhase = 'to_shelf';
+      }
+    }
+
+    this.autoTask = {
+      kind: 'restock',
+      category: targetCat,
+      phase: startPhase,
+    };
+    this.moveGoal = null;
+    this.spawnRoomPop(`RESTOCKING ${targetCat.toUpperCase()}...`, this.stage.player.gx, this.stage.player.gy, '#fbbf24');
+  }
+
+  private dispatchGeneratorRun(feedbackIfSteady = false): void {
+    if (!this.run.nepaOut || this.run.generatorOn) {
+      if (feedbackIfSteady) {
+        soundFx.playTap?.();
+        const msg = this.run.generatorOn
+          ? 'Generator already humming smoothly!'
+          : 'NEPA power steady — Generator on standby';
+        this.spawnRoomPop(msg, 0.90, 0.50, '#fde68a');
+      }
+      return;
+    }
+    const genZone = ROOM_ZONES.find((z) => z.id === 'generator')!;
+    const dist = Math.hypot(this.stage.player.gx - genZone.gx, this.stage.player.gy - genZone.gy);
+    if (dist <= genZone.radius * 1.4) {
+      this.pullGenerator();
+    } else {
+      soundFx.playDashWhoosh?.();
+      this.autoTask = { kind: 'generator', phase: 'to_gen' };
+      this.moveGoal = null;
+    }
+  }
+
+  private tryTriageKey(key: '1' | '2' | '3' | '4'): boolean {
+    if (!this.currentPrompt) return false;
+    const front = this.run.queue[0];
+    if (!front || front.id !== this.currentPrompt.customerId) {
+      this.clearTriageDock();
+      return false;
+    }
+    const opt = this.currentPrompt.options.find((o) => o.key === key);
+    if (!opt) return false;
+    this.triggerTriageAction(opt.action, front.id, opt.minUnits);
+    return true;
+  }
+
+  private triggerTriageAction(action: TriageAction, expectedCustomerId: string, minUnits: number): void {
+    const front = this.run.queue[0];
+    if (!front || front.id !== expectedCustomerId) {
+      this.clearTriageDock();
+      return;
+    }
+
+    const stock = this.run.shelfLevels[front.category] ?? 0;
+    if (minUnits > 0 && stock < minUnits) {
+      soundFx.playBuzz?.();
+      this.spawnRoomPop(`NEED ${minUnits} ${front.category.toUpperCase()} (HAVE ${stock})!`, 0.48, 0.36, '#f87171');
+      if (this.isCategoryLicensed(front.category)) {
+        this.startSmartRestock(front.category);
+      }
+      return;
+    }
+
+    const counterZone = ROOM_ZONES.find((z) => z.id === 'counter')!;
+    const dist = Math.hypot(this.stage.player.gx - counterZone.gx, this.stage.player.gy - counterZone.gy);
+    if (dist > counterZone.radius * 1.35) {
+      this.autoTask = {
+        kind: 'serve',
+        phase: 'to_counter',
+        pendingAction: action,
+        pendingCustomerId: front.id,
+      };
+      this.moveGoal = null;
+      return;
+    }
+
+    this.executeTriageNow(action, front.id);
+  }
+
+  private executeTriageNow(action: TriageAction, expectedCustomerId: string): void {
+    const front = this.run.queue[0];
+    if (!front || front.id !== expectedCustomerId) {
+      this.clearTriageDock();
+      return;
+    }
+
+    const offered =
+      action === 'cut_price'
+        ? Math.max(200, Math.round(front.revenue * this.run.revenueMultiplier * 0.85))
+        : undefined;
+
+    if (action !== 'decline') {
+      this.stage.markCustomerServed(front.id, false);
+    }
+
+    const res = this.run.resolveCounterTriage(action, offered);
+    if (!res.ok) {
+      this.clearTriageDock();
+      return;
+    }
+
+    const collected = this.run.collectCash();
+    const payout = collected > 0 ? collected : res.revenue;
+
+    if (action === 'decline') {
+      this.streak = 0;
+      soundFx.playBuzz?.();
+      this.spawnRoomPop(res.note, 0.48, 0.38, '#f87171');
+    } else {
+      this.streak += 1;
+      if (action === 'pos_trust' || action === 'pos_hold') {
+        soundFx.playPosBeep?.();
+      } else {
+        soundFx.playCashRegister?.();
+      }
+      if (this.streak >= 2) {
+        soundFx.playComboChime?.(this.streak);
+      }
+      soundFx.triggerHaptic?.('success');
+
+      const burstColor = action === 'unprescribed_rx_sell' ? '#f97316' : '#34d399';
+      this.stage.spawnBurst(0.46, 0.36, burstColor, this.streak >= 3 ? 18 : 12);
+      const streakTag = this.streak >= 2 ? ` · 🔥×${this.streak}` : '';
+      this.spawnRoomPop(
+        payout > 0 ? `+${money(payout)} · ${res.note}${streakTag}` : `${res.note}${streakTag}`,
+        0.48,
+        0.34,
+        action === 'unprescribed_rx_sell' ? '#fb923c' : '#34d399'
+      );
+    }
+
+    this.clearTriageDock();
+    this.actionCooldown = 0.22;
+    saveRun(this.run);
+    this.paintHud();
+    this.paintShelfRack();
+    this.paintTriageDock();
+  }
+
+  private clearTriageDock(): void {
+    this.renderedPromptKey = '';
+    this.currentPrompt = null;
+    this.triageHost.innerHTML = '';
+    this.triageHost.classList.remove('open');
+  }
+
+  private startFreshRun(): void {
+    clearSave();
+    this.run = StoreRun.create();
+    this.streak = 0;
+    this.dayElapsedSec = 0;
+    this.autoTask = null;
+    this.moveGoal = null;
+    this.storyShownFor = null;
+    this.counterfeitShown = false;
+    this.endingPrompted = false;
+    this.clearTriageDock();
+    this.stage.resetActors();
+    this.closeModal();
+    this.paintHud();
+    this.paintShelfRack();
+    saveRun(this.run);
+  }
+
+  private toggleCamera(): void {
+    this.camMode = this.camMode === 'diorama' ? 'closeup' : 'diorama';
+    const btn = this.hudEl.querySelector('#bc-cam');
+    if (btn) btn.textContent = this.camMode === 'diorama' ? 'VIEW · DIORAMA' : 'VIEW · CLOSE-UP';
+  }
+
+  private toggleMusic(): void {
+    const muted = lagosMusic.toggleMute();
+    soundFx.isMuted = muted;
+    const btn = this.hudEl.querySelector('#bc-music');
+    if (btn) btn.textContent = muted ? '♪ MUSIC OFF' : '♪ MUSIC ON';
+  }
+
+  private pullGenerator(): void {
+    const res = this.run.pullStartGenerator();
+    if (!res.ok) return;
+    soundFx.playShutter?.();
+    soundFx.playChimeSuccess?.();
+    this.stage.spawnBurst(0.95, 0.50, '#fbbf24', 18);
+    this.spawnRoomPop(`GENERATOR ONLINE! (−${money(res.fuelCost)} fuel)`, 0.92, 0.45, '#fbbf24');
+    saveRun(this.run);
+  }
+
+  // ------------------------------------------------------------------ main tick
+
+  private tick(dt: number): void {
+    if (!this.paused) {
+      this.actionCooldown = Math.max(0, this.actionCooldown - dt);
+      this.dayElapsedSec = Math.min(RUN_CONFIG.shiftSeconds, this.dayElapsedSec + dt);
+
+      // 1. Player locomotion (WASD manual vs A* waypoint pathing!)
+      let dirX = 0;
+      let dirY = 0;
+      if (this.keys['KeyW'] || this.keys['ArrowUp']) dirY -= 1;
+      if (this.keys['KeyS'] || this.keys['ArrowDown']) dirY += 1;
+      if (this.keys['KeyA'] || this.keys['ArrowLeft']) dirX -= 1;
+      if (this.keys['KeyD'] || this.keys['ArrowRight']) dirX += 1;
+
+      const wantSprint = Boolean(
+        this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.autoTask !== null
+      );
+      const movingInput = dirX !== 0 || dirY !== 0 || this.moveGoal !== null || this.autoTask !== null;
+      if (wantSprint && movingInput && this.stamina > 5) {
+        this.isSprinting = true;
+        this.stamina = Math.max(0, this.stamina - dt * 28);
+      } else {
+        this.isSprinting = false;
+        this.stamina = Math.min(100, this.stamina + dt * (movingInput ? 18 : 38));
+      }
+
+      const speed = 0.52 * this.run.speedMultiplier * (this.isSprinting ? 1.48 : 1.0);
+      if (dirX !== 0 || dirY !== 0) {
+        this.moveGoal = null;
+        this.autoTask = null;
+        this.stage.clearPlayerPath();
+        this.stage.updatePlayerManual(dt, dirX, dirY, speed);
+      } else if (this.autoTask) {
+        this.stepAutoTask(dt, speed);
+      } else if (this.moveGoal) {
+        const arrived = this.stage.stepPlayerPath(dt, speed);
+        if (arrived) this.moveGoal = null;
+      } else {
+        this.stage.updatePlayerManual(dt, 0, 0, 0);
+      }
+
+      // 2. Advance simulation economy & react immediately to events
+      const events = this.run.tick(dt);
+      let queueMutated = false;
+      for (const ev of events) {
+        if (ev.type === 'customer_spawned') {
+          soundFx.playDoorChime?.();
+          queueMutated = true;
+        } else if (ev.type === 'customer_served') {
+          // Staff automation (Chinedu / Sade) served a customer!
+          this.stage.markCustomerServed(ev.customer.id, true);
+          queueMutated = true;
+        } else if (ev.type === 'customer_lost') {
+          this.streak = 0;
+          soundFx.playBuzz?.();
+          this.spawnRoomPop(`${ev.customer.name} LEFT!`, 0.72, 0.48, '#f87171');
+          queueMutated = true;
+        } else if (ev.type === 'credit_repaid') {
+          soundFx.playSmsChime?.();
+          this.stage.spawnBurst(0.46, 0.36, '#38bdf8', 14);
+          this.spawnRoomPop(`CREDIT REPAID! +${money(ev.amount)} (${ev.customerName})`, 0.48, 0.30, '#38bdf8');
+        } else if (ev.type === 'rush_window') {
+          soundFx.playActSting?.();
+          this.spawnRoomPop('⚡ LAGOS RUSH HOUR! +15% PAYOUT', 0.48, 0.25, '#fbbf24');
+        } else if (ev.type === 'cold_chain_spoiled') {
+          soundFx.playBuzz?.();
+          this.spawnRoomPop(`❄️ COLD-CHAIN SPOILED (−${ev.lost})!`, 0.22, 0.42, '#f87171');
+        } else if (ev.type === 'day_ended') {
+          this.dayElapsedSec = 0;
+          saveRun(this.run);
+          this.openDayReport(ev.report);
+          queueMutated = true;
+        } else if (ev.type === 'nepa_out') {
+          soundFx.playShutter?.();
+          this.spawnRoomPop('⚡ NEPA OUT! START GENERATOR (G)', 0.52, 0.34, '#ef4444');
+        }
+      }
+      if (queueMutated) {
+        this.paintTriageDock();
+        this.paintShelfRack();
+      }
+
+      // 3. Check proximity zones (manual dock / shelf / generator)
+      this.handleZones();
+
+      // 4. Story, Counterfeit & Finale triggers
+      const beat = this.run.pendingStory;
+      if (beat && this.storyShownFor !== beat.id && !this.modalHost.classList.contains('open')) {
+        this.storyShownFor = beat.id;
+        this.openStoryModal(beat);
+      }
+      if (this.run.counterfeitCrate && !this.counterfeitShown && !this.modalHost.classList.contains('open')) {
+        this.counterfeitShown = true;
+        this.openCounterfeitModal(this.run.counterfeitCrate);
+      }
+      if (!this.run.counterfeitCrate) this.counterfeitShown = false;
+      if (this.run.needsEndingDecision && !this.endingPrompted && !this.modalHost.classList.contains('open')) {
+        this.endingPrompted = true;
+        this.openEndingChoice();
+      }
+    }
+
+    // 5. Sync illustrated customers & render multi-layered 2.5D diorama
+    this.stage.syncQueue(this.run.queue, this.paused ? 0 : dt);
+    const dayProgress = Math.max(
+      this.dayElapsedSec / RUN_CONFIG.shiftSeconds,
+      this.run.servedToday / Math.max(1, this.run.dailyQuota) * 0.4
+    );
+    this.stage.updateAndRender(dt, {
+      dayProgress: Math.min(1, dayProgress),
+      rainy: isRainyDay(this.run.day),
+      nepaOut: this.run.nepaOut,
+      generatorOn: this.run.generatorOn,
+      rushActive: this.run.state.rushActive || this.run.rushWindowRemaining > 0,
+      activeZoneId: this.activeZoneId,
+      hoveredZoneId: this.hoveredZoneId,
+      moveGoal: this.moveGoal,
+      playerCarriedCount: this.carriedCount,
+      playerSprinting: this.isSprinting,
+      camZoomMode: this.camMode,
+    });
+
+    this.hudAccum += dt;
+    if (this.hudAccum >= 0.12) {
+      this.hudAccum = 0;
+      this.paintHud();
+      this.paintShelfRack();
+      this.paintTriageDock();
+    }
+  }
+
+  private ensureTaskPath(task: AutoTask, key: string, gx: number, gy: number): void {
+    if (task.pathSetForPhase !== key) {
+      task.pathSetForPhase = key;
+      this.stage.setPlayerDestination(gx, gy);
+    }
+  }
+
+  private stepAutoTask(dt: number, speed: number): void {
+    const task = this.autoTask;
+    if (!task) return;
+
+    if (task.kind === 'generator') {
+      const gz = ROOM_ZONES.find((z) => z.id === 'generator')!;
+      this.ensureTaskPath(task, 'gen', gz.gx, gz.gy);
+      if (this.stage.stepPlayerPath(dt, speed)) {
+        this.pullGenerator();
+        this.autoTask = null;
+      }
+      return;
+    }
+
+    if (task.kind === 'serve') {
+      const cz = ROOM_ZONES.find((z) => z.id === 'counter')!;
+      this.ensureTaskPath(task, 'serve', cz.gx, cz.gy);
+      if (this.stage.stepPlayerPath(dt, speed)) {
+        const act = task.pendingAction;
+        const cid = task.pendingCustomerId;
+        this.autoTask = null;
+        if (act && cid && this.run.queue[0]?.id === cid) {
+          this.executeTriageNow(act, cid);
+        }
+      }
+      return;
+    }
+
+    // Smart Restock via real obstacle-free A* waypoint path: Dock -> Shelf -> Counter!
+    const cat = task.category ?? 'analgesic';
+    const maxCarry = Math.min(6, this.run.carryCapacity);
+    const shelfNeed = Math.max(0, this.run.shelfCapacity - (this.run.shelfLevels[cat] ?? 0));
+    const carriedForCat = this.carriedCountFor(cat);
+
+    if (task.phase === 'to_dock') {
+      const dock = ROOM_ZONES.find((z) => z.id === 'dock')!;
+      this.ensureTaskPath(task, 'to_dock', dock.gx, dock.gy);
+      if (this.stage.stepPlayerPath(dt, speed)) {
+        const targetLoad = Math.min(maxCarry, Math.max(1, shelfNeed));
+        if (carriedForCat < targetLoad && this.carriedCount < maxCarry) {
+          if (this.actionCooldown <= 0) {
+            const prods = this.run.productsForShelf(cat);
+            const chosen = prods[0] ?? this.run.pickDockProduct();
+            if (chosen) {
+              const loaded = this.run.loadBox(chosen.id);
+              if (loaded.ok) {
+                soundFx.playStackSnap?.();
+                this.stage.spawnBurst(dock.gx, dock.gy, '#fbbf24', 5);
+                this.spawnRoomPop(`+1 ${cat.toUpperCase()}`, dock.gx, dock.gy, '#fbbf24');
+                this.actionCooldown = 0.11;
+              } else if (this.carriedCountFor(cat) > 0) {
+                task.phase = 'to_shelf';
+              } else if (loaded.reason === 'capacity' && this.firstCarriedCategory()) {
+                task.category = this.firstCarriedCategory()!;
+                task.phase = 'to_shelf';
+              } else {
+                this.spawnRoomPop(
+                  loaded.reason === 'cash' ? 'NOT ENOUGH CASH FOR STOCK!' : `${cat.toUpperCase()} SHELF FULL`,
+                  dock.gx,
+                  dock.gy,
+                  '#f87171'
+                );
+                this.autoTask = null;
+              }
+            }
+          }
+        } else if (carriedForCat > 0) {
+          task.phase = 'to_shelf';
+        } else if (this.firstCarriedCategory()) {
+          task.category = this.firstCarriedCategory()!;
+          task.phase = 'to_shelf';
+        } else {
+          task.phase = 'to_counter';
+        }
+      }
+    } else if (task.phase === 'to_shelf') {
+      const meta = SHELF_META.find((m) => m.cat === cat)!;
+      const sz = ROOM_ZONES.find((z) => z.id === meta.zoneId)!;
+      this.ensureTaskPath(task, `to_shelf_${cat}`, sz.gx, sz.gy);
+      if (this.stage.stepPlayerPath(dt, speed)) {
+        if (this.carriedCountFor(cat) > 0) {
+          if (this.actionCooldown <= 0) {
+            const res = this.run.stockShelf(cat);
+            if (res.ok) {
+              soundFx.playPillRattle?.();
+              this.stage.spawnBurst(sz.gx, sz.gy, meta.color, 7);
+              this.spawnRoomPop(`STOCKED ${meta.short}!`, sz.gx, sz.gy, meta.color);
+              this.actionCooldown = 0.09;
+            } else {
+              task.phase = 'to_counter';
+            }
+          }
+        } else {
+          task.phase = 'to_counter';
+        }
+      }
+    } else if (task.phase === 'to_counter') {
+      const cz = ROOM_ZONES.find((z) => z.id === 'counter')!;
+      this.ensureTaskPath(task, 'to_counter', cz.gx, cz.gy);
+      if (this.stage.stepPlayerPath(dt, speed)) {
+        this.autoTask = null;
+      }
+    }
+  }
+
+  private handleZones(): void {
+    const px = this.stage.player.gx;
+    const py = this.stage.player.gy;
+    let activeZone: string | null = null;
+    let bestDist = Infinity;
+
+    for (const z of ROOM_ZONES) {
+      const d = Math.hypot(px - z.gx, py - z.gy);
+      if (d <= z.radius && d < bestDist) {
+        bestDist = d;
+        activeZone = z.id;
+      }
+    }
+    this.activeZoneId = activeZone;
+    if (this.autoTask || !activeZone || this.actionCooldown > 0) return;
+
+    if (activeZone === 'dock') {
+      if (this.carriedCount < Math.min(6, this.run.carryCapacity)) {
+        const prod = this.run.pickDockProduct();
+        if (prod) {
+          const loaded = this.run.loadBox(prod.id);
+          if (loaded.ok) {
+            soundFx.playStackSnap?.();
+            this.stage.spawnBurst(px, py, '#fbbf24', 5);
+            this.spawnRoomPop(`+1 ${shelfCategoryOf(prod).toUpperCase()}`, px, py, '#fbbf24');
+            this.actionCooldown = 0.24;
+          }
+        }
+      }
+    } else if (activeZone.startsWith('shelf_')) {
+      const zone = ROOM_ZONES.find((z) => z.id === activeZone)!;
+      const cat = zone.category!;
+      if (this.carriedCountFor(cat) > 0) {
+        const res = this.run.stockShelf(cat);
+        if (res.ok) {
+          soundFx.playPillRattle?.();
+          this.stage.spawnBurst(px, py, zone.color, 7);
+          this.spawnRoomPop(`STOCKED ${cat.toUpperCase()}`, px, py, '#38bdf8');
+          this.actionCooldown = 0.20;
+        }
+      }
+    } else if (activeZone === 'generator' && this.run.nepaOut && !this.run.generatorOn) {
+      this.pullGenerator();
+      this.actionCooldown = 1.0;
+    }
+  }
+
+  private spawnRoomPop(text: string, gx: number, gy: number, color: string): void {
+    const pt = this.stage.roomToScreen(gx, gy, 0.20);
+    const el = document.createElement('div');
+    el.className = 'pop-tag';
+    el.textContent = text;
+    el.style.color = color;
+    el.style.left = `${pt.x}px`;
+    el.style.top = `${pt.y}px`;
+    this.popLayer.appendChild(el);
+    window.setTimeout(() => el.remove(), 1450);
+  }
+
+  private paintHud(): void {
+    const r = this.run;
+    const set = (sel: string, val: string) => {
+      const el = this.hudEl.querySelector(sel);
+      if (el && el.textContent !== val) el.textContent = val;
+    };
+    set('#bc-cash', compact(r.cash));
+    set('#bc-debt', compact(r.debt));
+    set('#bc-day', `${r.day} / ${RUN_CONFIG.seasonLength}`);
+    set('#bc-trust', `${Math.round(r.trust)}`);
+    set('#bc-served', `${r.servedToday} / ${r.dailyQuota}`);
+    const carryPart = this.carriedCount > 0 ? ` · CARRY: ${this.carriedCount}/${Math.min(6, r.carryCapacity)}` : '';
+    set('#bc-queue-hint', `QUEUE: ${r.queue.length}${carryPart}`);
+
+    // Monotonic Lagos trading clock synced to today's trading hours
+    const hoursSpec = r.tradingHoursSpec;
+    const clk = formatLagosClock(
+      this.dayElapsedSec / RUN_CONFIG.shiftSeconds,
+      hoursSpec.opensAt,
+      hoursSpec.closesAt
+    );
+    set('#bc-clock', `${clk.time} · ${clk.period}`);
+
+    const streakEl = this.hudEl.querySelector('#bc-streak') as HTMLElement | null;
+    if (streakEl) {
+      streakEl.style.display = this.streak >= 2 ? 'inline-flex' : 'none';
+      if (this.streak >= 2) streakEl.textContent = `🔥 STREAK ×${this.streak}`;
+    }
+
+    const rushEl = this.hudEl.querySelector('#bc-rush') as HTMLElement | null;
+    if (rushEl) {
+      const isRush = r.state.rushActive || r.rushWindowRemaining > 0;
+      rushEl.style.display = isRush ? 'inline-flex' : 'none';
+    }
+
+    const fridgeEl = this.hudEl.querySelector('#bc-fridge') as HTMLElement | null;
+    if (fridgeEl) {
+      const showFridge = r.nepaOut || r.fridgeTemp > 4.6;
+      fridgeEl.style.display = showFridge ? 'inline-flex' : 'none';
+      if (showFridge) {
+        fridgeEl.textContent = `❄️ FRIDGE ${r.fridgeTemp.toFixed(1)}°C${r.nepaOut && !r.generatorOn ? ' ↑' : ''}`;
+        fridgeEl.classList.toggle('bc-pill--danger', r.fridgeTemp >= 6.5);
+      }
+    }
+
+    const nepaBtn = this.hudEl.querySelector('#bc-nepa') as HTMLElement | null;
+    if (nepaBtn) {
+      nepaBtn.style.display = r.nepaOut && !r.generatorOn ? 'inline-flex' : 'none';
+    }
+
+    let obj = 'Patients are walking in from Bode Thomas';
+    const front = r.queue[0];
+    if (r.nepaOut && !r.generatorOn) {
+      obj = '⚡ NEPA blackout! Click the orange generator or press G before fridge spoils!';
+    } else if (this.autoTask?.kind === 'restock') {
+      obj = `Smart-restocking ${this.autoTask.category?.toUpperCase()} shelf...`;
+    } else if (front && (r.shelfLevels[front.category] ?? 0) === 0) {
+      obj = `${front.name} needs ${front.category.replace('_', ' ')} — press R or click bay to auto-restock!`;
+    } else if (front && this.stage.isFrontCustomerAtCounter(front.id)) {
+      obj = `Consult ${front.name} at the counter — choose [1]–[4] or click an action`;
+    } else if (front) {
+      obj = `${front.name} is walking in through the gate...`;
+    } else {
+      obj = 'Click any shelf bay (left) or press R to stock up before the next wave';
+    }
+    set('#bc-obj-text', obj);
+  }
+
+  private paintShelfRack(): void {
+    const cap = this.run.shelfCapacity;
+    const html = SHELF_META.map((m) => {
+      const licensed = this.isCategoryLicensed(m.cat);
+      const count = this.run.shelfLevels[m.cat] ?? 0;
+      const pct = Math.min(100, Math.round((count / Math.max(1, cap)) * 100));
+      const stateCls = !licensed ? 'locked' : count === 0 ? 'empty' : count <= 3 ? 'low' : 'ok';
+      return `
+        <button type="button" class="rack-bay rack-bay--${stateCls}" data-restock="${m.cat}" title="${licensed ? `Click to auto-restock ${m.label}` : `Unlock ${m.label} in Invest (I)`}">
+          <div class="rack-top">
+            <span class="rack-dot" style="background:${m.color}"></span>
+            <span class="rack-name">${m.short}</span>
+            <span class="rack-num">${licensed ? `${count}/${cap}` : '🔒'}</span>
+          </div>
+          <div class="rack-bar"><div class="rack-fill" style="width:${licensed ? pct : 0}%;background:${m.color}"></div></div>
+        </button>
+      `;
+    }).join('');
+    if (this.rackHost.dataset.sig !== html) {
+      this.rackHost.dataset.sig = html;
+      this.rackHost.innerHTML = html;
+      this.rackHost.querySelectorAll<HTMLButtonElement>('[data-restock]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.unlockAudio();
+          this.startSmartRestock(btn.dataset.restock as ShelfCategory);
+        });
+      });
+    }
+  }
+
+  private paintTriageDock(): void {
+    const front = this.run.queue[0];
+    if (!front || !this.stage.isFrontCustomerAtCounter(front.id)) {
+      if (this.renderedPromptKey !== '') {
+        this.clearTriageDock();
+      }
+      return;
+    }
+
+    const stock = this.run.shelfLevels[front.category] ?? 0;
+    const patPct = Math.max(0, Math.min(100, Math.round((front.patience / Math.max(1, front.patienceMax)) * 100)));
+    // Include exact stock, itemsNeeded, and revenueMultiplier in render key so partial-stock & pricing updates reflect instantly!
+    const stockState = stock === 0 ? 'zero' : stock < front.items ? `low_${stock}` : 'ok';
+    const key = `${front.id}:${stockState}:${this.run.revenueMultiplier.toFixed(2)}`;
+
+    if (this.renderedPromptKey !== key) {
+      this.renderedPromptKey = key;
+      const prompt = buildTriagePrompt(front, this.run.revenueMultiplier);
+      this.currentPrompt = prompt;
+      const needsRestock = stock < prompt.itemsNeeded;
+
+      this.triageHost.innerHTML = `
+        <div class="triage-card">
+          <div class="triage-head">
+            <div>
+              <div class="triage-badge triage-badge--${prompt.scenario}">${prompt.scenarioBadge}</div>
+              <div class="triage-name">${front.name}</div>
+            </div>
+            <div class="triage-req">
+              <b>${prompt.productName}</b>
+              <span>${prompt.unitDesc} · <span class="triage-stock" style="color:${needsRestock ? '#f87171' : '#34d399'}">Stock: ${stock}</span></span>
+            </div>
+          </div>
+          <div class="triage-pat-track"><div class="triage-pat-fill" id="triage-pat-fill" style="width:${patPct}%"></div></div>
+          <div class="triage-quote">“${prompt.quote}”</div>
+          ${
+            needsRestock && this.isCategoryLicensed(prompt.category)
+              ? `<button type="button" class="triage-opt triage-opt--restock" id="triage-restock">
+                   <span class="triage-key">R</span>
+                   <span class="triage-opt-body"><b>Auto-Restock ${prompt.category.replace('_', ' ').toUpperCase()} (Need ${prompt.itemsNeeded})</b><span>Chris grabs crates & returns to counter</span></span>
+                 </button>`
+              : ''
+          }
+          <div class="triage-opts">
+            ${prompt.options
+              .map((o) => {
+                const blocked = o.minUnits > 0 && stock < o.minUnits;
+                const subTag = blocked ? `Need ${o.minUnits} on shelf (have ${stock})` : o.tag;
+                return `
+              <button type="button" class="triage-opt triage-opt--${o.tone}" data-triage="${o.action}" data-cid="${front.id}" data-min="${o.minUnits}" ${blocked ? 'disabled' : ''}>
+                <span class="triage-key">${o.key}</span>
+                <span class="triage-opt-body"><b>${o.label}</b><span>${subTag}</span></span>
+              </button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+      this.triageHost.classList.add('open');
+
+      this.triageHost.querySelector('#triage-restock')?.addEventListener('click', () => {
+        this.unlockAudio();
+        this.startSmartRestock(front.category);
+      });
+      this.triageHost.querySelectorAll<HTMLButtonElement>('[data-triage]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.unlockAudio();
+          this.triggerTriageAction(
+            btn.dataset.triage as TriageAction,
+            btn.dataset.cid!,
+            Number(btn.dataset.min || 0)
+          );
+        });
+      });
+    } else {
+      const fill = this.triageHost.querySelector('#triage-pat-fill') as HTMLElement | null;
+      if (fill) {
+        fill.style.width = `${patPct}%`;
+        fill.style.background = patPct > 45 ? '#34d399' : patPct > 22 ? '#fbbf24' : '#f87171';
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ modals
+
+  private openModal(html: string, blocking = false): void {
+    this.paused = true;
+    this.blockingModal = blocking;
+    this.modalHost.innerHTML = `<div class="sim-modal">${html}</div>`;
+    this.modalHost.classList.add('open');
+  }
+
+  private closeModal(): void {
+    this.paused = false;
+    this.blockingModal = false;
+    this.modalHost.classList.remove('open');
+    this.modalHost.innerHTML = '';
+  }
+
+  private openStoryModal(beat: StoryBeat): void {
+    const choices = beat.choices ?? [{ id: 'ack', label: 'Back to the counter' }];
+    this.openModal(
+      `
+      <div class="sim-modal-kicker">${beat.kicker} · ${SPEAKER_ROLE[beat.speaker]}</div>
+      <h2>${beat.title}</h2>
+      ${beat.body.map((p) => `<p>${p}</p>`).join('')}
+      ${choices
+        .map(
+          (c) => `<button type="button" class="sim-choice" data-choice="${c.id}"><b>${c.label}</b>${c.hint ? `<span>${c.hint}</span>` : ''}</button>`
+        )
+        .join('')}
+    `,
+      true
+    );
+    soundFx.playActSting?.();
+    this.modalHost.querySelectorAll<HTMLElement>('[data-choice]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.run.ackStory(beat.id, b.dataset.choice!);
+        saveRun(this.run);
+        this.closeModal();
+      });
+    });
+  }
+
+  private openCounterfeitModal(crate: { productId: string; unitCost: number }): void {
+    const prod = PRODUCTS_BY_ID.get(crate.productId);
+    this.openModal(
+      `
+      <div class="sim-modal-kicker">BACK DOCK · NAFDAC MAS CHECK</div>
+      <h2>Dele’s Cut-Price ${prod?.name ?? 'Medicine'} Carton</h2>
+      <p>“${money(crate.unitCost)} per unit, cash only.” The hologram seal looks lifted.</p>
+      <button type="button" class="sim-choice" id="cf-refuse"><b>Refuse & Log Syndicate Clue (${this.run.clues + 1}/3)</b><span>Protects patients · Advances NAFDAC Sting</span></button>
+      <button type="button" class="sim-choice" id="cf-accept"><b>Shelf 6 Cut-Price Units</b><span>Cheap stock · Risks Pharmacy Board strike</span></button>
+    `,
+      true
+    );
+    this.modalHost.querySelector('#cf-refuse')?.addEventListener('click', () => {
+      this.run.resolveCounterfeitCrate('refuse');
+      saveRun(this.run);
+      this.closeModal();
+    });
+    this.modalHost.querySelector('#cf-accept')?.addEventListener('click', () => {
+      this.run.resolveCounterfeitCrate('accept');
+      saveRun(this.run);
+      this.closeModal();
+    });
+  }
+
+  private openCasebook(): void {
+    const { clues, dossiers } = buildCasebook({
+      day: this.run.day,
+      trust: this.run.trust,
+      debt: this.run.debt,
+      clues: this.run.clues,
+      seenStories: this.run.state.storySeen ?? [],
+      rivalOpen: this.run.rivalOpen,
+    });
+    const unlockedClues = clues.filter((c) => c.unlocked);
+    const creditEntries = this.run.state.creditBook ?? [];
+    const bulletin = this.run.morningBulletin;
+    this.openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div class="sim-modal-kicker">${ACT_TITLES[this.run.act]} · DAY ${this.run.day}/${RUN_CONFIG.seasonLength}</div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="bc-btn" id="m-reset">New Season</button>
+          <button type="button" class="bc-btn bc-btn--accent" id="m-close">Close</button>
+        </div>
+      </div>
+      <h2>Auntie Joke’s Casebook & Credit Ledger</h2>
+      <div class="sim-row">
+        <div>
+          <b>Today on Bode Thomas: ${bulletin.headline}</b>
+          <div style="font-size:0.75rem;color:#cbd5e1">${bulletin.streetNote}</div>
+        </div>
+        <span style="color:#fbbf24;font-weight:700;font-size:0.7rem;white-space:nowrap">${bulletin.weather.toUpperCase()} · NEPA ${bulletin.nepaRisk.toUpperCase()}</span>
+      </div>
+      ${
+        creditEntries.length
+          ? `<div class="sim-modal-kicker">ACTIVE CREDIT BOOK (${creditEntries.length})</div>${creditEntries
+              .map(
+                (cr) =>
+                  `<div class="sim-row"><div><b>${cr.customerName}</b><div style="font-size:0.74rem;color:#cbd5e1">Due Day ${cr.dueDay}</div></div><span style="color:#34d399;font-weight:700">+${money(cr.amount)}</span></div>`
+              )
+              .join('')}`
+          : ''
+      }
+      <div class="sim-modal-kicker" style="margin-top:4px">NAFDAC SYNDICATE INVESTIGATION (${this.run.clues}/3 CLUES)</div>
+      ${
+        unlockedClues.length
+          ? unlockedClues
+              .map(
+                (c) =>
+                  `<div class="sim-row"><div><b>${c.title}</b><div style="font-size:0.76rem;color:#cbd5e1">${c.summary}</div></div></div>`
+              )
+              .join('')
+          : `<div class="sim-row"><div><b>Investigation Open</b><div style="font-size:0.76rem;color:#cbd5e1">Watch for Mr. Dele’s cut-price delivery crates starting Day 5. Refuse suspicious stock to gather 3 clues for the NAFDAC sting.</div></div></div>`
+      }
+      <div class="sim-modal-kicker" style="margin-top:6px">BODE THOMAS CAST</div>
+      ${dossiers
+        .map(
+          (d) =>
+            `<div class="sim-row"><div><b>${d.name}</b> (${d.role})<div style="font-size:0.74rem;color:#cbd5e1">${d.note}</div></div><span style="color:#fbbf24;font-weight:700;font-size:0.72rem">${d.standing}</span></div>`
+        )
+        .join('')}
+    `);
+    this.modalHost.querySelector('#m-close')?.addEventListener('click', () => this.closeModal());
+    this.modalHost.querySelector('#m-reset')?.addEventListener('click', () => this.startFreshRun());
+  }
+
+  private openInvestment(): void {
+    const r = this.run;
+    const nextLic = r.nextLicenseTier();
+    const nextExp = r.nextExpansion();
+    const hoursQuote = r.tradingHoursQuote;
+    const debtShares = [0, 0.3, 0.6, 0.8];
+    const currentShare = r.debtServiceShare;
+    const stances: PriceStance[] = ['under', 'fair', 'premium'];
+
+    this.openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div class="sim-modal-kicker">STORE INVESTMENT & POLICY · CASH ${money(r.cash)}</div>
+        <button type="button" class="bc-btn" id="m-close">Close</button>
+      </div>
+      <h2>Expand Pharm Chris Chemist</h2>
+      <div class="sim-row sim-row--stack">
+        <div class="sim-row-head">
+          <div><b>Counter Pricing</b><div style="font-size:0.74rem;color:#cbd5e1">${r.marginNote}</div></div>
+        </div>
+        <div class="sim-seg-group">
+          ${stances
+            .map((st) => {
+              const spec = PRICE_STANCE[st];
+              const active = r.priceStance === st;
+              return `<button type="button" class="bc-btn ${active ? 'bc-btn--accent' : ''}" data-stance="${st}">${spec.label}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div class="sim-row sim-row--stack">
+        <div class="sim-row-head">
+          <div><b>Trading Hours</b><div style="font-size:0.74rem;color:#cbd5e1">${hoursQuote.note}</div></div>
+        </div>
+        <div class="sim-seg-group">
+          ${TRADING_HOURS_IDS.map((hId) => {
+            const q = r.quoteFor(hId);
+            const active = r.tradingHours === hId;
+            return `<button type="button" class="bc-btn ${active ? 'bc-btn--accent' : ''}" data-hours="${hId}">${q.label}</button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="sim-row sim-row--stack">
+        <div class="sim-row-head">
+          <div><b>Daily Profit to Debt</b><div style="font-size:0.74rem;color:#cbd5e1">${Math.round(currentShare * 100)}% of daily net profit goes to Chief Okonkwo automatically</div></div>
+        </div>
+        <div class="sim-seg-group">
+          ${debtShares
+            .map((sh) => {
+              const active = Math.abs(currentShare - sh) < 0.05;
+              return `<button type="button" class="bc-btn ${active ? 'bc-btn--accent' : ''}" data-debt-share="${sh}">${Math.round(sh * 100)}%</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+      <div class="sim-row">
+        <div><b>Wholesale Supplier</b><div style="font-size:0.74rem;color:#cbd5e1">${r.supplierMode === 'dele_fast' ? "Dele's Fast Van (−35% cost, counterfeit risk)" : 'Verified NAFDAC Distributor'}</div></div>
+        <button type="button" class="bc-btn" id="m-sup">Switch Supplier</button>
+      </div>
+      ${nextLic ? `<div class="sim-row"><div><b>${nextLic.name}</b><div style="font-size:0.74rem;color:#cbd5e1">${nextLic.description}</div></div><button type="button" class="bc-btn bc-btn--accent" data-buy="license" ${r.cash < nextLic.cost ? 'disabled' : ''}>${money(nextLic.cost)}</button></div>` : ''}
+      ${nextExp ? `<div class="sim-row"><div><b>${nextExp.name}</b><div style="font-size:0.74rem;color:#cbd5e1">${nextExp.description}</div></div><button type="button" class="bc-btn bc-btn--accent" data-buy="expand" ${r.cash < nextExp.cost ? 'disabled' : ''}>${money(nextExp.cost)}</button></div>` : ''}
+      ${(Object.keys(EMPLOYEES) as EmployeeRole[])
+        .map((role) => {
+          const spec = EMPLOYEES[role];
+          const count = r.state.employees[role].count;
+          return `<div class="sim-row"><div><b>${spec.name} (${count}/${spec.maxCount})</b><div style="font-size:0.72rem;color:#cbd5e1">${spec.description} · ${money(spec.dailyWage)}/day</div></div><button type="button" class="bc-btn" data-buy="staff:${role}" ${count >= spec.maxCount || r.cash < spec.hireCost ? 'disabled' : ''}>Hire ${money(spec.hireCost)}</button></div>`;
+        })
+        .join('')}
+      ${(Object.keys(UPGRADES) as UpgradeId[])
+        .map((id) => {
+          const spec = UPGRADES[id];
+          const cost = r.upgradeCost(id);
+          return `<div class="sim-row"><div><b>${spec.name} (Lv ${r.state.upgrades[id]}/${spec.maxLevel})</b><div style="font-size:0.72rem;color:#cbd5e1">${spec.description}</div></div><button type="button" class="bc-btn" data-buy="upgrade:${id}" ${!Number.isFinite(cost) || r.cash < cost ? 'disabled' : ''}>${Number.isFinite(cost) ? money(cost) : 'MAX'}</button></div>`;
+        })
+        .join('')}
+      <div class="sim-row">
+        <div><b>Pay Chief Okonkwo</b><div style="font-size:0.72rem;color:#cbd5e1">Debt remaining: ${money(r.debt)}</div></div>
+        <button type="button" class="bc-btn bc-btn--accent" data-buy="debt" ${r.cash <= 0 || r.debt <= 0 ? 'disabled' : ''}>Pay ${money(Math.min(r.cash, r.debt))}</button>
+      </div>
+    `);
+    this.modalHost.querySelector('#m-close')?.addEventListener('click', () => this.closeModal());
+    this.modalHost.querySelector('#m-sup')?.addEventListener('click', () => {
+      const next: SupplierMode = this.run.supplierMode === 'verified' ? 'dele_fast' : 'verified';
+      this.run.setSupplierMode(next);
+      saveRun(this.run);
+      this.openInvestment();
+    });
+    this.modalHost.querySelectorAll<HTMLElement>('[data-stance]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.run.setPriceStance(b.dataset.stance as PriceStance);
+        saveRun(this.run);
+        this.paintTriageDock();
+        this.openInvestment();
+      });
+    });
+    this.modalHost.querySelectorAll<HTMLElement>('[data-hours]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.run.setTradingHours(b.dataset.hours as TradingHours);
+        saveRun(this.run);
+        this.paintHud();
+        this.openInvestment();
+      });
+    });
+    this.modalHost.querySelectorAll<HTMLElement>('[data-debt-share]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.run.setDebtServiceShare(Number(b.dataset.debtShare));
+        saveRun(this.run);
+        this.openInvestment();
+      });
+    });
+    this.modalHost.querySelectorAll<HTMLElement>('[data-buy]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const [kind, arg] = b.dataset.buy!.split(':');
+        if (kind === 'license' && nextLic) this.run.buyLicense(nextLic.tier);
+        else if (kind === 'expand') this.run.expand();
+        else if (kind === 'staff') this.run.hire(arg as EmployeeRole);
+        else if (kind === 'upgrade') this.run.buyUpgrade(arg as UpgradeId);
+        else if (kind === 'debt') this.run.payDebt(Math.min(this.run.cash, this.run.debt));
+        soundFx.playChimeSuccess?.();
+        saveRun(this.run);
+        this.paintHud();
+        this.paintShelfRack();
+        this.openInvestment();
+      });
+    });
+  }
+
+  private openDayReport(report: DayReport): void {
+    this.openModal(
+      `
+      <div class="sim-modal-kicker">DAY ${report.day} CLOSED · BODE THOMAS</div>
+      <h2>Daily Reconciliation</h2>
+      <div class="sim-row"><span>Customers Served</span><b>${report.served}</b></div>
+      <div class="sim-row"><span>Revenue</span><b style="color:#34d399">+${money(report.revenue)}</b></div>
+      <div class="sim-row"><span>Net Profit</span><b style="color:${report.net >= 0 ? '#34d399' : '#f87171'}">${money(report.net)}</b></div>
+      <div class="sim-row"><span>Debt Paid</span><b style="color:#fbbf24">${money(report.debtRepaid)}</b></div>
+      <div class="sim-row"><span>Debt Remaining</span><b style="color:#f87171">${money(report.debtAfter)}</b></div>
+      <button type="button" class="sim-choice" id="m-next"><b>Start Day ${this.run.day}</b><span>${this.run.morningBulletin.headline}</span></button>
+    `,
+      true
+    );
+    this.modalHost.querySelector('#m-next')?.addEventListener('click', () => this.closeModal());
+  }
+
+  private openEndingChoice(): void {
+    this.openModal(
+      `
+      <div class="sim-modal-kicker">DAY ${RUN_CONFIG.seasonLength} FINALE · HEATHROW OR BODE THOMAS</div>
+      <h2>Your Flight Leaves Tonight</h2>
+      <p>Debt remaining: <b>${money(this.run.debt)}</b> · Cash: <b>${money(this.run.cash)}</b> · Trust: <b>${Math.round(this.run.trust)}</b></p>
+      <button type="button" class="sim-choice" id="end-stay"><b>Stay on Bode Thomas</b><span>Build Auntie Joke’s legacy</span></button>
+      <button type="button" class="sim-choice" id="end-leave"><b>Board the UK Flight</b><span>Hand the keys to Sade</span></button>
+    `,
+      true
+    );
+    this.modalHost.querySelector('#end-stay')?.addEventListener('click', () => {
+      const rep = this.run.chooseEnding('stay');
+      if (rep) this.openEndgameReport(rep);
+    });
+    this.modalHost.querySelector('#end-leave')?.addEventListener('click', () => {
+      const rep = this.run.chooseEnding('leave');
+      if (rep) this.openEndgameReport(rep);
+    });
+  }
+
+  private openEndgameReport(report: EndgameReport): void {
+    this.openModal(
+      `
+      <div class="sim-modal-kicker">${report.newspaperName}</div>
+      <h2>${report.headline}</h2>
+      <p><i>${report.subheadline}</i></p>
+      <p>${report.narrativeText}</p>
+      <button type="button" class="sim-choice" id="end-restart"><b>Play Again (New 30-Day Season)</b></button>
+    `,
+      true
+    );
+    this.modalHost.querySelector('#end-restart')?.addEventListener('click', () => this.startFreshRun());
+  }
+}

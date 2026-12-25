@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { PRODUCTS, QueuedCustomer, shelfCategoryOf } from '../../src/sim/progression';
+import { buildTriagePrompt } from '../../src/ui/sim3d/TriageDirector';
+
+function makeCustomer(overrides: Partial<QueuedCustomer> = {}): QueuedCustomer {
+  return {
+    id: 'c_1_alpha',
+    name: 'Mama Ngozi',
+    title: 'Neighbourhood matriarch',
+    productId: 'prd_painaway_500',
+    category: 'analgesic',
+    patience: 30,
+    patienceMax: 30,
+    budget: 5000,
+    revenue: 4000,
+    items: 2,
+    unitPrice: 2000,
+    isVip: false,
+    archetype: 'regular',
+    archetypeName: 'Regular',
+    archetypeTell: 'Buys steady',
+    preferredCategory: 'analgesic',
+    ...overrides,
+  };
+}
+
+describe('TriageDirector.buildTriagePrompt', () => {
+  it('produces deterministic standard prompts with 4 options and scaled prices', () => {
+    const cust = makeCustomer({ id: 'c_std_01', archetype: 'regular', revenue: 5000, items: 2 });
+    const p1 = buildTriagePrompt(cust, 1.0);
+    const p2 = buildTriagePrompt(cust, 1.0);
+    expect(p1).toEqual(p2);
+    expect(p1.scenario).toBe('standard');
+    expect(p1.options.map((o) => o.key)).toEqual(['1', '2', '3', '4']);
+    expect(p1.options[0].action).toBe('dispense');
+    expect(p1.options[0].tag).toContain('₦5,000');
+
+    const pBoosted = buildTriagePrompt(cust, 1.2);
+    expect(pBoosted.options[0].tag).toContain('₦6,000');
+  });
+
+  it('generates haggle prompts for students with credit and fractional options', () => {
+    const student = makeCustomer({
+      id: 'c_student_1',
+      archetype: 'student',
+      archetypeName: 'Student',
+      items: 2,
+      revenue: 3000,
+    });
+    const prompt = buildTriagePrompt(student, 1.0);
+    expect(prompt.scenario).toBe('haggle');
+    expect(prompt.scenarioBadge).toBe('STUDENT HAGGLE');
+    expect(prompt.options.map((o) => o.action)).toEqual([
+      'dispense',
+      'cut_price',
+      'fractional',
+      'credit',
+    ]);
+    expect(prompt.options[2].minUnits).toBe(1);
+    expect(prompt.options[3].minUnits).toBe(2);
+  });
+
+  it('surfaces rx_dilemma and pos_lag scenarios with matching actions', () => {
+    let foundRx = false;
+    let foundPos = false;
+
+    for (let i = 0; i < 60; i++) {
+      const rxCust = makeCustomer({
+        id: `c_rx_${i}`,
+        productId: 'prd_clavumed_625',
+        category: 'antibiotic',
+        items: 2,
+      });
+      const rxPrompt = buildTriagePrompt(rxCust, 1.0);
+      if (rxPrompt.scenario === 'rx_dilemma') {
+        foundRx = true;
+        expect(rxPrompt.options.map((o) => o.action)).toEqual([
+          'unprescribed_rx_refuse',
+          'unprescribed_rx_sell',
+          'decline',
+        ]);
+        expect(rxPrompt.options[0].minUnits).toBe(1);
+        expect(rxPrompt.options[1].minUnits).toBe(2);
+        expect(rxPrompt.options[2].minUnits).toBe(0);
+      }
+
+      const posCust = makeCustomer({
+        id: `c_pos_${i}`,
+        archetype: 'runner',
+        archetypeName: 'Runner',
+        items: 1,
+      });
+      const posPrompt = buildTriagePrompt(posCust, 1.0);
+      if (posPrompt.scenario === 'pos_lag') {
+        foundPos = true;
+        expect(posPrompt.options.map((o) => o.action)).toEqual([
+          'pos_trust',
+          'pos_hold',
+          'decline',
+        ]);
+      }
+    }
+
+    expect(foundRx).toBe(true);
+    expect(foundPos).toBe(true);
+  });
+
+  it('produces valid non-empty quotes and labels for every catalog product', () => {
+    for (const prod of PRODUCTS) {
+      const cust = makeCustomer({
+        id: `c_prod_${prod.id}`,
+        productId: prod.id,
+        category: shelfCategoryOf(prod),
+        items: 1,
+      });
+      const prompt = buildTriagePrompt(cust, 1.0);
+      expect(prompt.productName).toBe(prod.name);
+      expect(prompt.quote.length).toBeGreaterThan(15);
+      expect(prompt.options.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
