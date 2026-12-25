@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e7dec8"/>
+      <stop offset="100%" stop-color="#b8c4c9"/>
+    </linearGradient>
+    <linearGradient id="shirt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#223b5e"/>
+      <stop offset="100%" stop-color="#14253e"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <!-- Warm wall frame -->
+  <rect x="22" y="24" width="70" height="90" rx="4" fill="#f3ebd8" stroke="#5c4938" stroke-width="3" opacity="0.65"/>
+  <!-- Navy NAFDAC inspector uniform -->
+  <path d="M34 256 C42 194 76 176 128 176 C180 176 214 194 222 256 Z" fill="url(#shirt)" stroke="#231914" stroke-width="4"/>
+  <!-- Collar & tie -->
+  <path d="M104 176 L128 214 L152 176" fill="none" stroke="#101c2f" stroke-width="4"/>
+  <path d="M123 190 L133 190 L136 256 L120 256 Z" fill="#1b2c44" stroke="#0d1522" stroke-width="2.5"/>
+  <!-- Brass inspector badge -->
+  <circle cx="168" cy="218" r="10" fill="#e8b84b" stroke="#2d2015" stroke-width="3"/>
+  <circle cx="168" cy="218" r="4" fill="#fff4c4"/>
+  <!-- Clipboard corner -->
+  <rect x="34" y="212" width="44" height="44" rx="4" fill="#9c6a3f" stroke="#2d1e14" stroke-width="3.5"/>
+  <rect x="40" y="220" width="32" height="36" fill="#f7f1e3"/>
+  <!-- Neck -->
+  <rect x="110" y="148" width="36" height="36" rx="10" fill="#6f4127" stroke="#231914" stroke-width="3.5"/>
+  <!-- Short salt-and-pepper hair -->
+  <path d="M84 96 C82 54 102 38 128 38 C154 38 174 54 172 96 Z" fill="#2d2928" stroke="#181412" stroke-width="4"/>
+  <path d="M86 86 Q96 74 106 80" stroke="#9ea4a8" stroke-width="3" fill="none"/>
+  <path d="M150 80 Q160 74 170 86" stroke="#9ea4a8" stroke-width="3" fill="none"/>
+  <!-- Face -->
+  <path d="M86 98 C86 64 104 52 128 52 C152 52 170 64 170 98 C170 138 152 162 128 162 C104 162 86 138 86 98 Z" fill="#7c4a2e" stroke="#231914" stroke-width="4"/>
+  <!-- Rectangular glasses -->
+  <rect x="95" y="96" width="28" height="17" rx="3" fill="rgba(225,242,255,0.22)" stroke="#1f2937" stroke-width="3.2"/>
+  <rect x="133" y="96" width="28" height="17" rx="3" fill="rgba(225,242,255,0.22)" stroke="#1f2937" stroke-width="3.2"/>
+  <line x1="123" y1="104" x2="133" y2="104" stroke="#1f2937" stroke-width="3.2"/>
+  <circle cx="109" cy="105" r="2.8" fill="#18120e"/>
+  <circle cx="147" cy="105" r="2.8" fill="#18120e"/>
+  <!-- Stern brows, nose, moustache & expression -->
+  <line x1="96" y1="90" x2="121" y2="92" stroke="#1d1816" stroke-width="3.8" stroke-linecap="round"/>
+  <line x1="135" y1="92" x2="160" y2="90" stroke="#1d1816" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M128 104 L125 124 Q128 127 133 124" fill="none" stroke="#422414" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M112 135 Q128 130 144 135" fill="none" stroke="#2f2a28" stroke-width="4.5" stroke-linecap="round"/>
+  <line x1="117" y1="142" x2="139" y2="142" stroke="#361c12" stroke-width="3" stroke-linecap="round"/>
+</svg>

@@ -17,15 +17,25 @@ import {
   UPGRADES,
   UpgradeId,
 } from '../../sim/progression';
-import { ACT_TITLES, SPEAKER_ROLE, StoryBeat, buildCasebook, isRainyDay } from '../../sim/story';
+import { ACT_TITLES, StoryBeat, StorySpeaker, buildCasebook, isRainyDay } from '../../sim/story';
 import { clearSave, loadRun, saveRun, settleOffline } from '../../sim/save';
 import { soundFx } from '../../audio/sfx';
 import { lagosMusic } from '../../audio/music';
 import { EndgameReport } from '../../sim/types';
 import { IllustratedStage, ROOM_ZONES } from './IllustratedStage';
-import { buildTriagePrompt, TriagePrompt } from './TriageDirector';
+import { buildTriagePrompt, TriageOption, TriagePrompt } from './TriageDirector';
+import { buildMasCarton, mountMasInspector } from './MasInspector';
+import {
+  DAY1_OPENING_BEAT,
+  evaluateBoardAudit,
+  mountStoryTheatre,
+  PORTRAIT_PATHS,
+  StoryVisitorSpec,
+  visitorPlacementFor,
+} from './StoryTheatre';
 
 type CamMode = 'diorama' | 'closeup';
+type ShiftPhase = 'opening' | 'prep' | 'live';
 
 interface AutoTask {
   kind: 'restock' | 'serve' | 'generator';
@@ -34,6 +44,7 @@ interface AutoTask {
   pathSetForPhase?: string;
   pendingAction?: TriageAction;
   pendingCustomerId?: string;
+  pendingOption?: TriageOption;
 }
 
 const SHELF_META: ReadonlyArray<{
@@ -81,11 +92,14 @@ export class Sim3DApp {
   private stage: IllustratedStage;
   private hudEl: HTMLElement;
   private triageHost: HTMLElement;
+  private prepHost: HTMLElement;
+  private theatreHost: HTMLElement;
   private rackHost: HTMLElement;
   private popLayer: HTMLElement;
   private modalHost: HTMLElement;
 
   private camMode: CamMode = 'diorama';
+  private shiftPhase: ShiftPhase = 'live';
   private keys: Record<string, boolean> = {};
   private moveGoal: { gx: number; gy: number } | null = null;
   private autoTask: AutoTask | null = null;
@@ -96,9 +110,16 @@ export class Sim3DApp {
   private isSprinting = false;
   private streak = 0;
   private dayElapsedSec = 0;
+  private masChecksToday = 0;
+  private lastAuditDay = 0;
 
   private currentPrompt: TriagePrompt | null = null;
   private renderedPromptKey = '';
+
+  private activeStoryVisitor: StoryVisitorSpec | null = null;
+  private activeStorySpeaker: StorySpeaker | null = null;
+  private cleanupTheatre: (() => void) | null = null;
+  private cleanupMas: (() => void) | null = null;
 
   private paused = false;
   private blockingModal = false;
@@ -164,16 +185,31 @@ export class Sim3DApp {
 
     this.rackHost = this.hudEl.querySelector('#shelf-rack') as HTMLElement;
     this.triageHost = this.hudEl.querySelector('#triage-dock') as HTMLElement;
+    this.prepHost = this.hudEl.querySelector('#prep-dock') as HTMLElement;
+
+    this.theatreHost = document.createElement('div');
+    this.theatreHost.className = 'story-theatre-host';
+    wrapper.appendChild(this.theatreHost);
 
     this.modalHost = document.createElement('div');
     this.modalHost.className = 'sim-modal-host';
     wrapper.appendChild(this.modalHost);
 
     this.stage = new IllustratedStage(canvasHost);
+    this.lastAuditDay = this.run.state.lastInspection?.day ?? 0;
 
     this.bindEvents(canvasHost);
     this.paintHud();
     this.paintShelfRack();
+
+    // Start fresh Day 1 with the live Shop-Floor Cold Open; start fresh mornings in Shutter Prep
+    if (this.run.day === 1 && this.run.servedToday === 0 && !this.run.state.onboardingStep) {
+      this.enterOpeningScene();
+    } else if (this.run.servedToday === 0 && this.run.queue.length === 0) {
+      this.enterMorningPrep();
+    } else {
+      this.shiftPhase = 'live';
+    }
 
     this.lastTs = performance.now();
     const loop = (ts: number) => {
@@ -189,6 +225,10 @@ export class Sim3DApp {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cleanupTheatre?.();
+    this.cleanupTheatre = null;
+    this.cleanupMas?.();
+    this.cleanupMas = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -221,6 +261,7 @@ export class Sim3DApp {
         <div class="bc-right-stack">
           <div class="bc-controls">
             <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">⚡ NEPA OUT · START GEN (G)</button>
+            <button type="button" class="bc-btn" id="bc-mas" title="Inspect a stock carton with the NAFDAC MAS silver scratch foil (V)">🔍 MAS CHECK</button>
             <button type="button" class="bc-btn" id="bc-cam">VIEW · DIORAMA</button>
             <button type="button" class="bc-btn" id="bc-music">♪ MUSIC ON</button>
             <button type="button" class="bc-btn" id="bc-casebook">CASEBOOK (J)</button>
@@ -228,6 +269,7 @@ export class Sim3DApp {
           </div>
           <!-- Docked cleanly at top-right so doorway, iron gate & outdoor generator stay 100% unobstructed! -->
           <div class="triage-dock" id="triage-dock"></div>
+          <div class="prep-dock" id="prep-dock"></div>
         </div>
       </div>
 
@@ -236,7 +278,7 @@ export class Sim3DApp {
       </div>
 
       <div class="bc-bottom">
-        <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · G GEN · WASD / CLICK FLOOR</div>
+        <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · V MAS CHECK · G GEN · WASD / CLICK FLOOR</div>
         <div class="bc-objective"><span class="bc-dot"></span><span id="bc-obj-text">Welcome to Bode Thomas — greet your first patient!</span></div>
         <div class="bc-keys-hint" id="bc-queue-hint">QUEUE: 0</div>
       </div>
@@ -255,7 +297,13 @@ export class Sim3DApp {
       this.unlockAudio();
       this.keys[e.code] = true;
       if (e.code === 'Escape' && !this.blockingModal) this.closeModal();
-      if (this.modalHost.classList.contains('open')) return;
+      if (this.modalHost.classList.contains('open') || this.theatreHost.classList.contains('open')) return;
+
+      if (this.shiftPhase === 'prep' && (e.code === 'Space' || e.code === 'Enter')) {
+        e.preventDefault();
+        this.liftShutterAndStartShift();
+        return;
+      }
 
       if (e.code === 'Digit1' || e.code === 'Space' || e.code === 'KeyE') {
         if (this.tryTriageKey('1')) {
@@ -278,6 +326,7 @@ export class Sim3DApp {
         return;
       }
 
+      if (e.code === 'KeyV') this.openSpotMasCheck();
       if (e.code === 'KeyC') this.toggleCamera();
       if (e.code === 'KeyM') this.toggleMusic();
       if (e.code === 'KeyJ') this.openCasebook();
@@ -332,11 +381,142 @@ export class Sim3DApp {
       }
     });
 
+    this.hudEl.querySelector('#bc-mas')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.openSpotMasCheck();
+    });
     this.hudEl.querySelector('#bc-cam')?.addEventListener('click', () => this.toggleCamera());
     this.hudEl.querySelector('#bc-music')?.addEventListener('click', () => this.toggleMusic());
     this.hudEl.querySelector('#bc-casebook')?.addEventListener('click', () => this.openCasebook());
     this.hudEl.querySelector('#bc-invest')?.addEventListener('click', () => this.openInvestment());
     this.hudEl.querySelector('#bc-nepa')?.addEventListener('click', () => this.dispatchGeneratorRun(true));
+  }
+
+  // --------------------------------------------------- opening & morning prep
+
+  private enterOpeningScene(): void {
+    this.shiftPhase = 'opening';
+    this.clearPrepDock();
+    this.openStoryTheatreBeat(DAY1_OPENING_BEAT, (choiceId) => {
+      if (choiceId === 'focused_30days') {
+        this.run.completeOnboarding(10_000);
+        this.spawnRoomPop('+₦10,000 OPENING FLOAT', 0.36, 0.34, '#34d399');
+      } else {
+        this.run.completeOnboarding(0);
+        this.run.adjustTrust(2);
+        this.spawnRoomPop('+2 TRUST · AUNTIE’S LEGACY', 0.36, 0.34, '#38bdf8');
+      }
+      saveRun(this.run);
+      this.paintHud();
+      this.enterMorningPrep();
+    });
+  }
+
+  private enterMorningPrep(): void {
+    this.shiftPhase = 'prep';
+    this.dayElapsedSec = 0;
+    this.masChecksToday = 0;
+    this.clearTriageDock();
+    this.paintMorningPrepDock();
+    this.paintHud();
+    this.paintShelfRack();
+  }
+
+  private clearPrepDock(): void {
+    this.prepHost.innerHTML = '';
+    this.prepHost.classList.remove('open');
+  }
+
+  private liftShutterAndStartShift(): void {
+    if (this.shiftPhase !== 'prep') return;
+    this.unlockAudio();
+    this.shiftPhase = 'live';
+    this.clearPrepDock();
+    soundFx.playShutter?.();
+    this.stage.spawnBurst(0.88, 0.50, '#fbbf24', 12);
+    this.spawnRoomPop(`DAY ${this.run.day} · SHUTTER UP!`, 0.72, 0.44, '#fde68a');
+    this.paintHud();
+  }
+
+  private paintMorningPrepDock(): void {
+    if (this.shiftPhase !== 'prep') {
+      this.clearPrepDock();
+      return;
+    }
+    const r = this.run;
+    const b = r.morningBulletin;
+    const stances: PriceStance[] = ['under', 'fair', 'premium'];
+    this.prepHost.innerHTML = `
+      <div class="prep-card">
+        <div class="prep-head">
+          <div>
+            <div class="triage-badge triage-badge--haggle">MORNING PREP · DAY ${r.day}/${RUN_CONFIG.seasonLength}</div>
+            <div class="prep-title">${b.headline}</div>
+          </div>
+          <div class="prep-weather">
+            <span>${b.weather === 'rainy' ? '🌧 RAIN' : b.weather === 'humid' ? '🌤 HUMID' : '☀ SUNNY'}</span>
+            <span class="${b.nepaRisk === 'high' ? 'prep-risk--high' : ''}">NEPA ${b.nepaRisk.toUpperCase()}</span>
+          </div>
+        </div>
+        <div class="prep-note">${b.streetNote}</div>
+        <div class="prep-controls">
+          <div class="prep-ctrl-row">
+            <span class="prep-lbl">PRICE</span>
+            <div class="prep-pills">
+              ${stances
+                .map((st) => `<button type="button" class="prep-pill ${r.priceStance === st ? 'prep-pill--on' : ''}" data-prep-stance="${st}">${PRICE_STANCE[st].label}</button>`)
+                .join('')}
+            </div>
+          </div>
+          <div class="prep-ctrl-row">
+            <span class="prep-lbl">HOURS</span>
+            <div class="prep-pills">
+              ${TRADING_HOURS_IDS.map((hId) => `<button type="button" class="prep-pill ${r.tradingHours === hId ? 'prep-pill--on' : ''}" data-prep-hours="${hId}">${hId.toUpperCase()}</button>`).join('')}
+            </div>
+          </div>
+          <div class="prep-ctrl-row">
+            <span class="prep-lbl">STOCK</span>
+            <div class="prep-pills">
+              <button type="button" class="prep-pill ${r.supplierMode === 'verified' ? 'prep-pill--on' : ''}" data-prep-sup="verified">VERIFIED</button>
+              <button type="button" class="prep-pill ${r.supplierMode === 'dele_fast' ? 'prep-pill--on' : ''}" data-prep-sup="dele_fast">DELE (−35%)</button>
+            </div>
+          </div>
+        </div>
+        <div class="prep-actions">
+          <button type="button" class="bc-btn" id="prep-restock">Top Up Low Shelf (R)</button>
+          <button type="button" class="bc-btn bc-btn--accent prep-open-btn" id="prep-open">LIFT SHUTTER & OPEN SHOP (Space)</button>
+        </div>
+      </div>
+    `;
+    this.prepHost.classList.add('open');
+
+    this.prepHost.querySelector('#prep-open')?.addEventListener('click', () => this.liftShutterAndStartShift());
+    this.prepHost.querySelector('#prep-restock')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.startSmartRestock(this.lowestStockCategory());
+    });
+    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-stance]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.run.setPriceStance(btn.dataset.prepStance as PriceStance);
+        saveRun(this.run);
+        this.paintMorningPrepDock();
+      });
+    });
+    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-hours]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.run.setTradingHours(btn.dataset.prepHours as TradingHours);
+        saveRun(this.run);
+        this.paintHud();
+        this.paintMorningPrepDock();
+      });
+    });
+    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-sup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.run.setSupplierMode(btn.dataset.prepSup as SupplierMode);
+        saveRun(this.run);
+        this.paintMorningPrepDock();
+      });
+    });
   }
 
   private isCategoryLicensed(cat: ShelfCategory): boolean {
@@ -419,11 +599,16 @@ export class Sim3DApp {
     }
     const opt = this.currentPrompt.options.find((o) => o.key === key);
     if (!opt) return false;
-    this.triggerTriageAction(opt.action, front.id, opt.minUnits);
+    this.triggerTriageAction(opt.action, front.id, opt.minUnits, opt);
     return true;
   }
 
-  private triggerTriageAction(action: TriageAction, expectedCustomerId: string, minUnits: number): void {
+  private triggerTriageAction(
+    action: TriageAction,
+    expectedCustomerId: string,
+    minUnits: number,
+    opt?: TriageOption
+  ): void {
     const front = this.run.queue[0];
     if (!front || front.id !== expectedCustomerId) {
       this.clearTriageDock();
@@ -448,23 +633,33 @@ export class Sim3DApp {
         phase: 'to_counter',
         pendingAction: action,
         pendingCustomerId: front.id,
+        pendingOption: opt,
       };
       this.moveGoal = null;
       return;
     }
 
-    this.executeTriageNow(action, front.id);
+    this.executeTriageNow(action, front.id, opt);
   }
 
-  private executeTriageNow(action: TriageAction, expectedCustomerId: string): void {
+  private executeTriageNow(
+    action: TriageAction,
+    expectedCustomerId: string,
+    opt?: TriageOption
+  ): void {
     const front = this.run.queue[0];
     if (!front || front.id !== expectedCustomerId) {
       this.clearTriageDock();
       return;
     }
 
-    const offered =
-      action === 'cut_price'
+    const promptSnapshot = this.currentPrompt;
+    const isCorrectDiagnosis = opt?.diagnosisMatch === 'correct';
+    const isWrongDiagnosis = opt?.diagnosisMatch === 'wrong';
+
+    const offered = isCorrectDiagnosis
+      ? Math.round(front.revenue * this.run.revenueMultiplier * 1.15)
+      : action === 'cut_price'
         ? Math.max(200, Math.round(front.revenue * this.run.revenueMultiplier * 0.85))
         : undefined;
 
@@ -478,13 +673,20 @@ export class Sim3DApp {
       return;
     }
 
+    if (isCorrectDiagnosis) {
+      this.run.adjustTrust(2);
+    }
+
     const collected = this.run.collectCash();
     const payout = collected > 0 ? collected : res.revenue;
 
     if (action === 'decline') {
       this.streak = 0;
       soundFx.playBuzz?.();
-      this.spawnRoomPop(res.note, 0.48, 0.38, '#f87171');
+      const popMsg = isWrongDiagnosis
+        ? `WRONG MATCH — NEEDED ${promptSnapshot?.productName.toUpperCase() ?? 'OTHER'}!`
+        : res.note;
+      this.spawnRoomPop(popMsg, 0.48, 0.38, '#f87171');
     } else {
       this.streak += 1;
       if (action === 'pos_trust' || action === 'pos_hold') {
@@ -497,14 +699,20 @@ export class Sim3DApp {
       }
       soundFx.triggerHaptic?.('success');
 
-      const burstColor = action === 'unprescribed_rx_sell' ? '#f97316' : '#34d399';
-      this.stage.spawnBurst(0.46, 0.36, burstColor, this.streak >= 3 ? 18 : 12);
+      const burstColor = isCorrectDiagnosis
+        ? '#fbbf24'
+        : action === 'unprescribed_rx_sell'
+          ? '#f97316'
+          : '#34d399';
+      this.stage.spawnBurst(0.46, 0.36, burstColor, this.streak >= 3 || isCorrectDiagnosis ? 18 : 12);
+      this.stage.spawnCounterSlide(burstColor);
       const streakTag = this.streak >= 2 ? ` · 🔥×${this.streak}` : '';
+      const noteText = isCorrectDiagnosis ? 'SPOT-ON DIAGNOSIS! +3 TRUST' : res.note;
       this.spawnRoomPop(
-        payout > 0 ? `+${money(payout)} · ${res.note}${streakTag}` : `${res.note}${streakTag}`,
+        payout > 0 ? `+${money(payout)} · ${noteText}${streakTag}` : `${noteText}${streakTag}`,
         0.48,
         0.34,
-        action === 'unprescribed_rx_sell' ? '#fb923c' : '#34d399'
+        isCorrectDiagnosis ? '#fde68a' : action === 'unprescribed_rx_sell' ? '#fb923c' : '#34d399'
       );
     }
 
@@ -533,12 +741,16 @@ export class Sim3DApp {
     this.storyShownFor = null;
     this.counterfeitShown = false;
     this.endingPrompted = false;
+    this.masChecksToday = 0;
+    this.lastAuditDay = 0;
     this.clearTriageDock();
+    this.closeStoryTheatre();
     this.stage.resetActors();
     this.closeModal();
     this.paintHud();
     this.paintShelfRack();
     saveRun(this.run);
+    this.enterOpeningScene();
   }
 
   private toggleCamera(): void {
@@ -567,11 +779,14 @@ export class Sim3DApp {
   // ------------------------------------------------------------------ main tick
 
   private tick(dt: number): void {
-    if (!this.paused) {
+    const theatreOpen = this.theatreHost.classList.contains('open');
+    if (!this.paused && !theatreOpen) {
       this.actionCooldown = Math.max(0, this.actionCooldown - dt);
-      this.dayElapsedSec = Math.min(RUN_CONFIG.shiftSeconds, this.dayElapsedSec + dt);
+      if (this.shiftPhase === 'live') {
+        this.dayElapsedSec = Math.min(RUN_CONFIG.shiftSeconds, this.dayElapsedSec + dt);
+      }
 
-      // 1. Player locomotion (WASD manual vs A* waypoint pathing!)
+      // 1. Player locomotion (WASD manual vs A* waypoint pathing — works even during Morning Prep!)
       let dirX = 0;
       let dirY = 0;
       if (this.keys['KeyW'] || this.keys['ArrowUp']) dirY -= 1;
@@ -606,73 +821,93 @@ export class Sim3DApp {
         this.stage.updatePlayerManual(dt, 0, 0, 0);
       }
 
-      // 2. Advance simulation economy & react immediately to events
-      const events = this.run.tick(dt);
-      let queueMutated = false;
-      for (const ev of events) {
-        if (ev.type === 'customer_spawned') {
-          soundFx.playDoorChime?.();
-          queueMutated = true;
-        } else if (ev.type === 'customer_served') {
-          // Staff automation (Chinedu / Sade) served a customer!
-          this.stage.markCustomerServed(ev.customer.id, true);
-          queueMutated = true;
-        } else if (ev.type === 'customer_lost') {
-          this.streak = 0;
-          soundFx.playBuzz?.();
-          this.spawnRoomPop(`${ev.customer.name} LEFT!`, 0.72, 0.48, '#f87171');
-          queueMutated = true;
-        } else if (ev.type === 'credit_repaid') {
-          soundFx.playSmsChime?.();
-          this.stage.spawnBurst(0.46, 0.36, '#38bdf8', 14);
-          this.spawnRoomPop(`CREDIT REPAID! +${money(ev.amount)} (${ev.customerName})`, 0.48, 0.30, '#38bdf8');
-        } else if (ev.type === 'rush_window') {
-          soundFx.playActSting?.();
-          this.spawnRoomPop('⚡ LAGOS RUSH HOUR! +15% PAYOUT', 0.48, 0.25, '#fbbf24');
-        } else if (ev.type === 'cold_chain_spoiled') {
-          soundFx.playBuzz?.();
-          this.spawnRoomPop(`❄️ COLD-CHAIN SPOILED (−${ev.lost})!`, 0.22, 0.42, '#f87171');
-        } else if (ev.type === 'day_ended') {
-          this.dayElapsedSec = 0;
-          saveRun(this.run);
-          this.openDayReport(ev.report);
-          queueMutated = true;
-        } else if (ev.type === 'nepa_out') {
-          soundFx.playShutter?.();
-          this.spawnRoomPop('⚡ NEPA OUT! START GENERATOR (G)', 0.52, 0.34, '#ef4444');
+      // 2. Advance simulation economy ONLY once the shutter is lifted!
+      if (this.shiftPhase === 'live') {
+        const events = this.run.tick(dt);
+        let queueMutated = false;
+        for (const ev of events) {
+          if (ev.type === 'customer_spawned') {
+            soundFx.playDoorChime?.();
+            queueMutated = true;
+          } else if (ev.type === 'customer_served') {
+            // Staff automation (Chinedu / Sade) served a customer!
+            this.stage.markCustomerServed(ev.customer.id, true);
+            this.stage.spawnCounterSlide('#34d399');
+            queueMutated = true;
+          } else if (ev.type === 'customer_lost') {
+            this.streak = 0;
+            soundFx.playBuzz?.();
+            this.spawnRoomPop(`${ev.customer.name} LEFT!`, 0.72, 0.48, '#f87171');
+            queueMutated = true;
+          } else if (ev.type === 'credit_repaid') {
+            soundFx.playSmsChime?.();
+            this.stage.spawnBurst(0.46, 0.36, '#38bdf8', 14);
+            this.spawnRoomPop(`CREDIT REPAID! +${money(ev.amount)} (${ev.customerName})`, 0.48, 0.30, '#38bdf8');
+          } else if (ev.type === 'rush_window') {
+            soundFx.playActSting?.();
+            this.spawnRoomPop('⚡ LAGOS RUSH HOUR! +15% PAYOUT', 0.48, 0.25, '#fbbf24');
+          } else if (ev.type === 'cold_chain_spoiled') {
+            soundFx.playBuzz?.();
+            this.spawnRoomPop(`❄️ COLD-CHAIN SPOILED (−${ev.lost})!`, 0.22, 0.42, '#f87171');
+          } else if (ev.type === 'day_ended') {
+            this.dayElapsedSec = 0;
+            saveRun(this.run);
+            this.openDayReport(ev.report);
+            queueMutated = true;
+          } else if (ev.type === 'nepa_out') {
+            soundFx.playShutter?.();
+            this.spawnRoomPop('⚡ NEPA OUT! START GENERATOR (G)', 0.52, 0.34, '#ef4444');
+          }
         }
-      }
-      if (queueMutated) {
-        this.paintTriageDock();
-        this.paintShelfRack();
+        if (queueMutated) {
+          this.paintTriageDock();
+          this.paintShelfRack();
+        }
       }
 
       // 3. Check proximity zones (manual dock / shelf / generator)
       this.handleZones();
 
-      // 4. Story, Counterfeit & Finale triggers
-      const beat = this.run.pendingStory;
-      if (beat && this.storyShownFor !== beat.id && !this.modalHost.classList.contains('open')) {
-        this.storyShownFor = beat.id;
-        this.openStoryModal(beat);
-      }
-      if (this.run.counterfeitCrate && !this.counterfeitShown && !this.modalHost.classList.contains('open')) {
-        this.counterfeitShown = true;
-        this.openCounterfeitModal(this.run.counterfeitCrate);
+      // 4. Story Theatre, Hands-On Counterfeit MAS Inspection, Live Board Audits & Finale triggers
+      const noOverlay = !this.modalHost.classList.contains('open') && !this.theatreHost.classList.contains('open');
+      if (noOverlay) {
+        const beat = this.run.pendingStory;
+        if (beat && this.storyShownFor !== beat.id) {
+          this.storyShownFor = beat.id;
+          this.openStoryModal(beat);
+        } else if (this.run.counterfeitCrate && !this.counterfeitShown) {
+          this.counterfeitShown = true;
+          this.openCounterfeitModal(this.run.counterfeitCrate);
+        } else if (
+          this.shiftPhase === 'live' &&
+          (this.run.day === 15 || this.run.day === 25) &&
+          this.run.servedToday >= 3 &&
+          this.lastAuditDay < this.run.day &&
+          !this.run.ended
+        ) {
+          this.lastAuditDay = this.run.day;
+          this.openLiveBoardAudit();
+        } else if (this.run.needsEndingDecision && !this.endingPrompted) {
+          this.endingPrompted = true;
+          this.openEndingChoice();
+        }
       }
       if (!this.run.counterfeitCrate) this.counterfeitShown = false;
-      if (this.run.needsEndingDecision && !this.endingPrompted && !this.modalHost.classList.contains('open')) {
-        this.endingPrompted = true;
-        this.openEndingChoice();
-      }
     }
 
     // 5. Sync illustrated customers & render multi-layered 2.5D diorama
-    this.stage.syncQueue(this.run.queue, this.paused ? 0 : dt);
+    this.stage.syncQueue(this.run.queue, this.paused || theatreOpen ? 0 : dt);
     const dayProgress = Math.max(
       this.dayElapsedSec / RUN_CONFIG.shiftSeconds,
-      this.run.servedToday / Math.max(1, this.run.dailyQuota) * 0.4
+      (this.run.servedToday / Math.max(1, this.run.dailyQuota)) * 0.4
     );
+    const cap = Math.max(1, this.run.shelfCapacity);
+    const shelfRatios: Partial<Record<ShelfCategory, number>> = {};
+    for (const m of SHELF_META) {
+      if (this.isCategoryLicensed(m.cat)) {
+        shelfRatios[m.cat] = (this.run.shelfLevels[m.cat] ?? 0) / cap;
+      }
+    }
     this.stage.updateAndRender(dt, {
       dayProgress: Math.min(1, dayProgress),
       rainy: isRainyDay(this.run.day),
@@ -685,6 +920,12 @@ export class Sim3DApp {
       playerCarriedCount: this.carriedCount,
       playerSprinting: this.isSprinting,
       camZoomMode: this.camMode,
+      shutterClosed: this.shiftPhase !== 'live',
+      rivalOpen: this.run.rivalOpen,
+      shelfRatios,
+      fridgeTemp: this.run.fridgeTemp,
+      storyVisitor: this.activeStoryVisitor,
+      storySpeaker: this.activeStorySpeaker,
     });
 
     this.hudAccum += dt;
@@ -723,9 +964,10 @@ export class Sim3DApp {
       if (this.stage.stepPlayerPath(dt, speed)) {
         const act = task.pendingAction;
         const cid = task.pendingCustomerId;
+        const opt = task.pendingOption;
         this.autoTask = null;
         if (act && cid && this.run.queue[0]?.id === cid) {
-          this.executeTriageNow(act, cid);
+          this.executeTriageNow(act, cid, opt);
         }
       }
       return;
@@ -919,7 +1161,11 @@ export class Sim3DApp {
 
     let obj = 'Patients are walking in from Bode Thomas';
     const front = r.queue[0];
-    if (r.nepaOut && !r.generatorOn) {
+    if (this.shiftPhase === 'opening') {
+      obj = 'Sade is speaking at the counter — press Space or choose a response';
+    } else if (this.shiftPhase === 'prep') {
+      obj = 'Morning Prep: top up shelves (R), set pricing/hours, then LIFT SHUTTER (Space)!';
+    } else if (r.nepaOut && !r.generatorOn) {
       obj = '⚡ NEPA blackout! Click the orange generator or press G before fridge spoils!';
     } else if (this.autoTask?.kind === 'restock') {
       obj = `Smart-restocking ${this.autoTask.category?.toUpperCase()} shelf...`;
@@ -982,7 +1228,7 @@ export class Sim3DApp {
 
     if (this.renderedPromptKey !== key) {
       this.renderedPromptKey = key;
-      const prompt = buildTriagePrompt(front, this.run.revenueMultiplier);
+      const prompt = buildTriagePrompt(front, this.run.revenueMultiplier, { enableSymptomConsult: true });
       this.currentPrompt = prompt;
       const needsRestock = stock < prompt.itemsNeeded;
 
@@ -994,12 +1240,21 @@ export class Sim3DApp {
               <div class="triage-name">${front.name}</div>
             </div>
             <div class="triage-req">
-              <b>${prompt.productName}</b>
-              <span>${prompt.unitDesc} · <span class="triage-stock" style="color:${needsRestock ? '#f87171' : '#34d399'}">Stock: ${stock}</span></span>
+              <b>${prompt.hideProductInHeader ? 'Clinical Consult' : prompt.productName}</b>
+              <span>${prompt.hideProductInHeader ? `${prompt.itemsNeeded}× dose` : prompt.unitDesc} · <span class="triage-stock" style="color:${needsRestock ? '#f87171' : '#34d399'}">Stock: ${stock}</span></span>
             </div>
           </div>
           <div class="triage-pat-track"><div class="triage-pat-fill" id="triage-pat-fill" style="width:${patPct}%"></div></div>
           <div class="triage-quote">“${prompt.quote}”</div>
+          ${
+            prompt.rxSlip
+              ? `<div class="rx-slip">
+                   <div class="rx-slip-top"><span>RX SCRIPT CHECK</span><span class="rx-slip-flag">${prompt.rxSlip.dateLabel}</span></div>
+                   <div class="rx-slip-line"><b>${prompt.rxSlip.doctor}</b> · ${prompt.rxSlip.clinic}</div>
+                   <div class="rx-slip-issue">⚠ ${prompt.rxSlip.issue}</div>
+                 </div>`
+              : ''
+          }
           ${
             needsRestock && this.isCategoryLicensed(prompt.category)
               ? `<button type="button" class="triage-opt triage-opt--restock" id="triage-restock">
@@ -1010,11 +1265,11 @@ export class Sim3DApp {
           }
           <div class="triage-opts">
             ${prompt.options
-              .map((o) => {
+              .map((o, idx) => {
                 const blocked = o.minUnits > 0 && stock < o.minUnits;
                 const subTag = blocked ? `Need ${o.minUnits} on shelf (have ${stock})` : o.tag;
                 return `
-              <button type="button" class="triage-opt triage-opt--${o.tone}" data-triage="${o.action}" data-cid="${front.id}" data-min="${o.minUnits}" ${blocked ? 'disabled' : ''}>
+              <button type="button" class="triage-opt triage-opt--${o.tone}" data-triage="${o.action}" data-cid="${front.id}" data-min="${o.minUnits}" data-opt-idx="${idx}" ${blocked ? 'disabled' : ''}>
                 <span class="triage-key">${o.key}</span>
                 <span class="triage-opt-body"><b>${o.label}</b><span>${subTag}</span></span>
               </button>`;
@@ -1032,10 +1287,13 @@ export class Sim3DApp {
       this.triageHost.querySelectorAll<HTMLButtonElement>('[data-triage]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.unlockAudio();
+          const idx = Number(btn.dataset.optIdx ?? -1);
+          const opt = idx >= 0 ? this.currentPrompt?.options[idx] : undefined;
           this.triggerTriageAction(
             btn.dataset.triage as TriageAction,
             btn.dataset.cid!,
-            Number(btn.dataset.min || 0)
+            Number(btn.dataset.min || 0),
+            opt
           );
         });
       });
@@ -1058,58 +1316,212 @@ export class Sim3DApp {
   }
 
   private closeModal(): void {
+    this.cleanupMas?.();
+    this.cleanupMas = null;
     this.paused = false;
     this.blockingModal = false;
+    if (!this.theatreHost.classList.contains('open')) {
+      this.activeStoryVisitor = null;
+      this.activeStorySpeaker = null;
+    }
     this.modalHost.classList.remove('open');
     this.modalHost.innerHTML = '';
   }
 
-  private openStoryModal(beat: StoryBeat): void {
-    const choices = beat.choices ?? [{ id: 'ack', label: 'Back to the counter' }];
-    this.openModal(
-      `
-      <div class="sim-modal-kicker">${beat.kicker} · ${SPEAKER_ROLE[beat.speaker]}</div>
-      <h2>${beat.title}</h2>
-      ${beat.body.map((p) => `<p>${p}</p>`).join('')}
-      ${choices
-        .map(
-          (c) => `<button type="button" class="sim-choice" data-choice="${c.id}"><b>${c.label}</b>${c.hint ? `<span>${c.hint}</span>` : ''}</button>`
-        )
-        .join('')}
-    `,
-      true
-    );
+  private openStoryTheatreBeat(beat: StoryBeat, onResolved: (choiceId: string) => void): void {
+    this.cleanupTheatre?.();
+    this.activeStorySpeaker = beat.speaker;
+    this.activeStoryVisitor = visitorPlacementFor(beat.speaker);
+    this.theatreHost.classList.add('open');
     soundFx.playActSting?.();
-    this.modalHost.querySelectorAll<HTMLElement>('[data-choice]').forEach((b) => {
-      b.addEventListener('click', () => {
-        this.run.ackStory(beat.id, b.dataset.choice!);
-        saveRun(this.run);
-        this.closeModal();
-      });
+    this.cleanupTheatre = mountStoryTheatre(this.theatreHost, beat, (choiceId) => {
+      this.closeStoryTheatre();
+      onResolved(choiceId);
+    });
+  }
+
+  private closeStoryTheatre(): void {
+    this.cleanupTheatre?.();
+    this.cleanupTheatre = null;
+    this.theatreHost.classList.remove('open');
+    this.theatreHost.innerHTML = '';
+    this.activeStoryVisitor = null;
+    this.activeStorySpeaker = null;
+  }
+
+  private openStoryModal(beat: StoryBeat): void {
+    this.openStoryTheatreBeat(beat, (choiceId) => {
+      this.run.ackStory(beat.id, choiceId);
+      saveRun(this.run);
+      this.stage.spawnBurst(0.46, 0.36, '#fbbf24', 12);
+      this.paintHud();
+      this.paintShelfRack();
+      if (this.shiftPhase === 'prep') this.paintMorningPrepDock();
     });
   }
 
   private openCounterfeitModal(crate: { productId: string; unitCost: number }): void {
-    const prod = PRODUCTS_BY_ID.get(crate.productId);
+    this.activeStorySpeaker = 'dele';
+    this.activeStoryVisitor = visitorPlacementFor('dele');
+    const carton = buildMasCarton({
+      productId: crate.productId,
+      unitCost: crate.unitCost,
+      day: this.run.day,
+      isCounterfeit: true,
+    });
+    this.openModal('', true);
+    const modalBox = this.modalHost.querySelector('.sim-modal') as HTMLElement;
+    soundFx.playActSting?.();
+    this.cleanupMas = mountMasInspector(modalBox, carton, this.run.clues, {
+      onScratchFeedback: () => soundFx.playTap?.(),
+      onRefuse: (scratched) => {
+        this.run.resolveCounterfeitCrate('refuse');
+        if (scratched) this.run.adjustTrust(1);
+        saveRun(this.run);
+        soundFx.playChimeSuccess?.();
+        this.stage.spawnBurst(0.22, 0.58, '#38bdf8', 16);
+        this.spawnRoomPop(
+          scratched ? `MAS FAKE LOGGED! CLUE ${this.run.clues}/3 · +3 TRUST` : `REFUSED CARTON · CLUE ${this.run.clues}/3`,
+          0.26,
+          0.52,
+          '#38bdf8'
+        );
+        this.closeModal();
+        this.paintHud();
+      },
+      onAccept: () => {
+        this.run.resolveCounterfeitCrate('accept');
+        saveRun(this.run);
+        soundFx.playBuzz?.();
+        this.spawnRoomPop('SHELVED CUT-PRICE STOCK · AUDIT RISK!', 0.26, 0.52, '#f97316');
+        this.closeModal();
+        this.paintHud();
+        this.paintShelfRack();
+      },
+    });
+  }
+
+  private openSpotMasCheck(): void {
+    if (this.modalHost.classList.contains('open') || this.theatreHost.classList.contains('open')) return;
+    if (this.masChecksToday >= 3) {
+      soundFx.playTap?.();
+      this.spawnRoomPop('3/3 DAILY NAFDAC MAS CHECKS USED TODAY', 0.42, 0.34, '#fde68a');
+      return;
+    }
+    const sampleProd = this.run.pickDockProduct() ?? PRODUCTS_BY_ID.get('prd_painaway_500')!;
+    const usingDele = this.run.supplierMode === 'dele_fast';
+    const isFake = usingDele && (this.run.day + this.masChecksToday) % 2 === 0;
+    const carton = buildMasCarton({
+      productId: sampleProd.id,
+      unitCost: usingDele ? Math.round(sampleProd.baseCost * 0.65) : sampleProd.baseCost,
+      day: this.run.day + this.masChecksToday,
+      isCounterfeit: isFake,
+    });
+    this.openModal('', false);
+    const modalBox = this.modalHost.querySelector('.sim-modal') as HTMLElement;
+    this.cleanupMas = mountMasInspector(modalBox, carton, this.run.clues, {
+      onScratchFeedback: () => soundFx.playTap?.(),
+      onCancel: () => this.closeModal(),
+      onRefuse: (scratched) => {
+        this.masChecksToday += 1;
+        if (carton.isCounterfeit) {
+          this.run.addClue(1);
+          this.run.adjustTrust(scratched ? 3 : 2);
+          soundFx.playChimeSuccess?.();
+          this.spawnRoomPop(`CAUGHT CHALK BATCH! CLUE ${this.run.clues}/3`, 0.42, 0.34, '#38bdf8');
+        } else {
+          soundFx.playTap?.();
+          this.spawnRoomPop('BATCH WAS GENUINE — RETURNED TO SUPPLIER', 0.42, 0.34, '#fbbf24');
+        }
+        saveRun(this.run);
+        this.closeModal();
+        this.paintHud();
+      },
+      onAccept: (scratched) => {
+        this.masChecksToday += 1;
+        if (!carton.isCounterfeit) {
+          this.run.adjustTrust(scratched ? 2 : 1);
+          soundFx.playChimeSuccess?.();
+          this.spawnRoomPop(scratched ? 'MAS ORIGINAL VERIFIED · +2 TRUST' : 'BATCH APPROVED · +1 TRUST', 0.42, 0.34, '#34d399');
+        } else {
+          this.run.adjustTrust(-4);
+          this.run.state.stats.counterfeitAccepted += 1;
+          soundFx.playBuzz?.();
+          this.spawnRoomPop('APPROVED FAKE BATCH! −4 TRUST · AUDIT RISK', 0.42, 0.34, '#f87171');
+        }
+        saveRun(this.run);
+        this.closeModal();
+        this.paintHud();
+      },
+    });
+  }
+
+  private openLiveBoardAudit(): void {
+    this.activeStorySpeaker = 'danjuma';
+    this.activeStoryVisitor = visitorPlacementFor('danjuma');
+    const verdict = evaluateBoardAudit({
+      day: this.run.day,
+      fridgeTemp: this.run.fridgeTemp,
+      unprescribedRxSold: this.run.state.stats.unprescribedRxSold ?? 0,
+      counterfeitAccepted: this.run.state.stats.counterfeitAccepted ?? 0,
+      existingViolations: this.run.state.boardViolations,
+    });
+    const portrait = PORTRAIT_PATHS.danjuma;
+    soundFx.playActSting?.();
     this.openModal(
       `
-      <div class="sim-modal-kicker">BACK DOCK · NAFDAC MAS CHECK</div>
-      <h2>Dele’s Cut-Price ${prod?.name ?? 'Medicine'} Carton</h2>
-      <p>“${money(crate.unitCost)} per unit, cash only.” The hologram seal looks lifted.</p>
-      <button type="button" class="sim-choice" id="cf-refuse"><b>Refuse & Log Syndicate Clue (${this.run.clues + 1}/3)</b><span>Protects patients · Advances NAFDAC Sting</span></button>
-      <button type="button" class="sim-choice" id="cf-accept"><b>Shelf 6 Cut-Price Units</b><span>Cheap stock · Risks Pharmacy Board strike</span></button>
+      <div class="audit-head">
+        <div class="st-portrait-frame st-portrait-frame--sm">
+          <img src="${portrait}" alt="Inspector Danjuma" onerror="this.style.display='none'" />
+          <div class="st-portrait-fallback">ID</div>
+        </div>
+        <div>
+          <div class="sim-modal-kicker">DAY ${verdict.day} · PHARMACY BOARD LIVE AUDIT</div>
+          <h2>${verdict.headline}</h2>
+        </div>
+      </div>
+      <p>${verdict.danjumaQuote}</p>
+      ${verdict.checks
+        .map(
+          (chk) => `
+        <div class="sim-row">
+          <div>
+            <b>${chk.pass ? '✓' : '✕'} ${chk.label}</b>
+            <div style="font-size:0.74rem;color:#cbd5e1">${chk.detail}</div>
+          </div>
+          <span style="font-weight:800;font-size:0.72rem;color:${chk.pass ? '#34d399' : '#f87171'}">${chk.pass ? 'PASS' : 'FAIL'}</span>
+        </div>`
+        )
+        .join('')}
+      ${
+        verdict.fine > 0
+          ? `<div class="sim-row"><span>Board Penalty & Trust</span><b style="color:#f87171">−${money(verdict.fine)} · ${verdict.trustDelta} Trust</b></div>`
+          : `<div class="sim-row"><span>Compliance Commendation</span><b style="color:#34d399">+${verdict.trustDelta} Trust</b></div>`
+      }
+      <button type="button" class="sim-choice" id="audit-ack">
+        <b>${verdict.sealed ? 'View Final Board Notice' : 'Sign Inspection Sheet & Resume Shift'}</b>
+        <span>${verdict.passed ? 'Bode Thomas sees Inspector Danjuma leave smiling' : 'Resolve any compliance issues before the next inspection'}</span>
+      </button>
     `,
       true
     );
-    this.modalHost.querySelector('#cf-refuse')?.addEventListener('click', () => {
-      this.run.resolveCounterfeitCrate('refuse');
+    this.modalHost.querySelector('#audit-ack')?.addEventListener('click', () => {
+      const applied = this.run.applyInspection({
+        defectType: verdict.defectType,
+        fine: verdict.fine,
+        trustDelta: verdict.trustDelta,
+        violationsCount: verdict.violationsCount,
+        sealed: verdict.sealed,
+        notes: verdict.checks.map((c) => `${c.label}: ${c.detail}`),
+        day: verdict.day,
+      });
       saveRun(this.run);
       this.closeModal();
-    });
-    this.modalHost.querySelector('#cf-accept')?.addEventListener('click', () => {
-      this.run.resolveCounterfeitCrate('accept');
-      saveRun(this.run);
-      this.closeModal();
+      this.paintHud();
+      if (applied.sealed) {
+        const rep = this.run.finishSeason(this.run.state.playerDecision ?? 'stay');
+        this.openEndgameReport(rep);
+      }
     });
   }
 
@@ -1310,11 +1722,16 @@ export class Sim3DApp {
       <div class="sim-row"><span>Net Profit</span><b style="color:${report.net >= 0 ? '#34d399' : '#f87171'}">${money(report.net)}</b></div>
       <div class="sim-row"><span>Debt Paid</span><b style="color:#fbbf24">${money(report.debtRepaid)}</b></div>
       <div class="sim-row"><span>Debt Remaining</span><b style="color:#f87171">${money(report.debtAfter)}</b></div>
-      <button type="button" class="sim-choice" id="m-next"><b>Start Day ${this.run.day}</b><span>${this.run.morningBulletin.headline}</span></button>
+      <button type="button" class="sim-choice" id="m-next"><b>Prepare Morning Shutter · Day ${this.run.day}</b><span>${this.run.morningBulletin.headline}</span></button>
     `,
       true
     );
-    this.modalHost.querySelector('#m-next')?.addEventListener('click', () => this.closeModal());
+    this.modalHost.querySelector('#m-next')?.addEventListener('click', () => {
+      this.closeModal();
+      if (!this.run.needsEndingDecision && !this.run.ended) {
+        this.enterMorningPrep();
+      }
+    });
   }
 
   private openEndingChoice(): void {

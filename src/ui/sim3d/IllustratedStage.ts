@@ -1,4 +1,6 @@
 import { QueuedCustomer, ShelfCategory } from '../../sim/progression';
+import { StorySpeaker } from '../../sim/story';
+import { StoryVisitorSpec } from './StoryTheatre';
 
 export interface ZonePoint {
   id: string;
@@ -282,6 +284,12 @@ interface RainDrop {
   speed: number;
 }
 
+interface CounterSlideFx {
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
 export interface StageUpdateOpts {
   dayProgress: number;
   rainy: boolean;
@@ -294,6 +302,18 @@ export interface StageUpdateOpts {
   playerCarriedCount: number;
   playerSprinting: boolean;
   camZoomMode: 'diorama' | 'closeup';
+  /** True during Morning Prep before lifting Auntie Joke's iron shutter. */
+  shutterClosed?: boolean;
+  /** True once GreenCross opens across Bode Thomas on Day 4. */
+  rivalOpen?: boolean;
+  /** Live fill ratios (0..1) per shelf bay for subtle diegetic shop-floor cues. */
+  shelfRatios?: Partial<Record<ShelfCategory, number>>;
+  /** Current cold-chain fridge temperature for diegetic warning badge. */
+  fridgeTemp?: number;
+  /** Cast character physically standing in the shop during a Story Theatre scene. */
+  storyVisitor?: StoryVisitorSpec | null;
+  /** Active speaker in Story Theatre (used to spotlight Sade behind counter). */
+  storySpeaker?: StorySpeaker | null;
 }
 
 const IMAGE_PATHS = {
@@ -389,11 +409,13 @@ export class IllustratedStage {
   ];
   private dust: DustMote[] = [];
   private bursts: BurstParticle[] = [];
+  private counterSlides: CounterSlideFx[] = [];
   private genSmoke: SmokePuff[] = [{ phase: 0 }, { phase: 0.33 }, { phase: 0.66 }];
   private rain: RainDrop[] = [];
 
   private clock = 0;
   private fanAngle = 0;
+  private shutterCloseAmt = 0;
   private zoomCurrent = 1.0;
   private panU = 0.5;
   private panV = 0.5;
@@ -475,6 +497,11 @@ export class IllustratedStage {
         size: 2.6 + Math.random() * 2.4,
       });
     }
+  }
+
+  /** Animates a golden/emerald parcel & cash glint sliding across the counter pass-through. */
+  public spawnCounterSlide(color = '#34d399'): void {
+    this.counterSlides.push({ life: 0, maxLife: 0.55, color });
   }
 
   /** Mark a customer as served so they leave smiling with a parcel (unserved leave empty-handed!). */
@@ -817,6 +844,13 @@ export class IllustratedStage {
         p.vv += 0.24 * dt;
       }
     }
+    for (let i = this.counterSlides.length - 1; i >= 0; i--) {
+      const fx = this.counterSlides[i];
+      fx.life += dt;
+      if (fx.life >= fx.maxLife) this.counterSlides.splice(i, 1);
+    }
+    const targetShutter = opts.shutterClosed ? 1 : 0;
+    this.shutterCloseAmt += (targetShutter - this.shutterCloseAmt) * Math.min(1, dt * 7);
     for (const m of this.dust) {
       m.v = m.baseV + Math.sin(this.clock * 0.9 + m.phase) * 0.012;
     }
@@ -876,13 +910,25 @@ export class IllustratedStage {
     ctx.drawImage(bg, clampedX, clampedY, drawW, drawH);
 
     // === LAYER 1: Exterior Street Pedestrians & Yellow Lagos Danfo Minibuses (clipped behind roof) ===
-    this.drawStreetLife(ctx, clampedX, clampedY, drawW, drawH, opts.dayProgress, blackout);
+    this.drawStreetLife(ctx, clampedX, clampedY, drawW, drawH, opts.dayProgress, blackout, Boolean(opts.rivalOpen));
 
     // === LAYER 2: Animated Spinning Bronze Ceiling Fan ===
     this.drawCeilingFan(ctx, clampedX, clampedY, drawW, drawH);
 
-    // === LAYER 3: Subtle Floor Zone Halos, Hover Tooltips & Path Preview Dots ===
-    this.drawFloorCues(ctx, clampedX, clampedY, drawW, drawH, opts.activeZoneId, opts.hoveredZoneId, opts.moveGoal);
+    // === LAYER 3: Subtle Floor Zone Halos, Hover Tooltips, Diegetic Stock Cues & Path Preview Dots ===
+    this.drawFloorCues(
+      ctx,
+      clampedX,
+      clampedY,
+      drawW,
+      drawH,
+      opts.activeZoneId,
+      opts.hoveredZoneId,
+      opts.moveGoal,
+      opts.shelfRatios,
+      opts.fridgeTemp,
+      blackout
+    );
 
     // === LAYER 4: Back-of-Counter Characters ===
     const backActors: Array<{ ySort: number; draw: () => void }> = [];
@@ -891,7 +937,7 @@ export class IllustratedStage {
     const sadeUV = roomToUV(this.sade.gx, this.sade.gy);
     backActors.push({
       ySort: sadeUV.v,
-      draw: () => this.drawCharacter(ctx, this.sade, 'sade', 0, false, false),
+      draw: () => this.drawCharacter(ctx, this.sade, 'sade', 0, opts.storySpeaker === 'sade', opts.storySpeaker === 'sade'),
     });
 
     const chrisUV = roomToUV(this.player.gx, this.player.gy);
@@ -922,6 +968,14 @@ export class IllustratedStage {
       frontActors.push({ ySort: uv.v, draw: () => this.drawCustomerBody(ctx, lv) });
     }
 
+    if (opts.storyVisitor) {
+      const sv = opts.storyVisitor;
+      const svUV = roomToUV(sv.gx, sv.gy);
+      const svEntry = { ySort: svUV.v, draw: () => this.drawStoryVisitor(ctx, sv) };
+      if (isBehindCounter(sv.gx, sv.gy)) backActors.push(svEntry);
+      else frontActors.push(svEntry);
+    }
+
     backActors.sort((a, b) => a.ySort - b.ySort);
     for (const a of backActors) a.draw();
 
@@ -941,8 +995,18 @@ export class IllustratedStage {
       ctx.drawImage(wallLayer, clampedX, clampedY, drawW, drawH);
     }
 
+    // === LAYER 7.2: Animated Iron Shop Shutter (drawn during Morning Prep before lifting!) ===
+    if (this.shutterCloseAmt > 0.02) {
+      this.drawMorningShutter(ctx, clampedX, clampedY, drawW, drawH, this.shutterCloseAmt);
+    }
+
+    // === LAYER 7.4: Counter Pass-Through Parcel / Cash Slide Glint ===
+    if (this.counterSlides.length > 0) {
+      this.drawCounterSlides(ctx, clampedX, clampedY, drawW, drawH);
+    }
+
     // === LAYER 7.5: Crisp Customer Badges & Reaction Bubbles (ALWAYS above walls & glass, zero clipping!) ===
-    this.drawCustomerOverlays(ctx);
+    this.drawCustomerOverlays(ctx, opts.storyVisitor ?? null);
 
     // === LAYER 8: Golden Sunbeams, Dust Motes, Pendant Glow, Bursts, Generator FX, Dusk/NEPA/Rain ===
     this.drawAtmosphere(ctx, clampedX, clampedY, drawW, drawH, opts, blackout);
@@ -955,7 +1019,8 @@ export class IllustratedStage {
     rw: number,
     rh: number,
     dayProgress: number,
-    blackout: boolean
+    blackout: boolean,
+    rivalOpen = false
   ): void {
     ctx.save();
     ctx.beginPath();
@@ -967,6 +1032,36 @@ export class IllustratedStage {
     ctx.lineTo(rx + 0.455 * rw, ry + 0.015 * rh);
     ctx.closePath();
     ctx.clip();
+
+    // Corporate emerald-green awning glow across Bode Thomas once GreenCross opens on Day 4!
+    if (rivalOpen) {
+      const gx = rx + 0.86 * rw;
+      const gy = ry + 0.055 * rh;
+      const pulse = 0.78 + Math.sin(this.clock * 2.2) * 0.12;
+      const grad = ctx.createRadialGradient(gx, gy, rw * 0.01, gx, gy, rw * 0.17);
+      grad.addColorStop(0, `rgba(16, 185, 129, ${0.42 * pulse})`);
+      grad.addColorStop(0.6, `rgba(5, 150, 105, ${0.18 * pulse})`);
+      grad.addColorStop(1, 'rgba(5, 150, 105, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(rx + 0.62 * rw, ry, rw * 0.38, rh * 0.25);
+
+      ctx.save();
+      ctx.font = '800 9px "JetBrains Mono", monospace';
+      const label = '+ GREENCROSS AC · −20%';
+      const tw = ctx.measureText(label).width + 14;
+      ctx.fillStyle = 'rgba(6, 78, 59, 0.90)';
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(rx + 0.78 * rw - tw / 2, ry + 0.028 * rh, tw, 18, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#a7f3d0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, rx + 0.78 * rw, ry + 0.028 * rh + 9);
+      ctx.restore();
+    }
 
     // Pedestrians placed cleanly on the sunlit pavement (full body visible, never clipped at top edge!)
     for (const w of this.walkers) {
@@ -1082,8 +1177,55 @@ export class IllustratedStage {
     rh: number,
     activeZoneId: string | null,
     hoveredZoneId: string | null,
-    moveGoal: { gx: number; gy: number } | null
+    moveGoal: { gx: number; gy: number } | null,
+    shelfRatios?: Partial<Record<ShelfCategory, number>>,
+    fridgeTemp?: number,
+    blackout = false
   ): void {
+    // Diegetic low/empty stock alert rings right beside physical shelves on the floor
+    if (shelfRatios) {
+      for (const z of ROOM_ZONES) {
+        if (!z.category) continue;
+        const ratio = shelfRatios[z.category];
+        if (typeof ratio !== 'number' || ratio > 0.22) continue;
+        const uv = roomToUV(z.gx, z.gy);
+        const px = rx + uv.u * rw;
+        const py = ry + uv.v * rh;
+        const pulse = 0.65 + 0.35 * Math.sin(this.clock * 6.5);
+        ctx.save();
+        ctx.strokeStyle = ratio <= 0 ? `rgba(248, 113, 113, ${0.9 * pulse})` : `rgba(251, 191, 36, ${0.72 * pulse})`;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.ellipse(px, py, rw * 0.026, rh * 0.021, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Diegetic Cold-Chain Fridge thermometer warning pill near the water-dispenser / cold bay
+    if (typeof fridgeTemp === 'number' && (blackout || fridgeTemp >= 5.2)) {
+      const fz = ROOM_ZONES.find((z) => z.id === 'shelf_cold_chain')!;
+      const uv = roomToUV(fz.gx, fz.gy);
+      const px = rx + uv.u * rw;
+      const py = ry + (uv.v - 0.14) * rh;
+      const danger = fridgeTemp >= 6.8;
+      ctx.save();
+      ctx.font = '800 9px "JetBrains Mono", monospace';
+      const txt = `❄ ${fridgeTemp.toFixed(1)}°C`;
+      const tw = ctx.measureText(txt).width + 12;
+      ctx.fillStyle = danger ? 'rgba(185, 28, 28, 0.92)' : 'rgba(14, 52, 74, 0.90)';
+      ctx.strokeStyle = danger ? '#fecaca' : '#38bdf8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(px - tw / 2, py - 9, tw, 18, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, px, py);
+      ctx.restore();
+    }
     // Subtle breadcrumb dots showing Chris's smooth obstacle-avoiding path!
     if (this.playerPath.length > 0) {
       ctx.save();
@@ -1296,10 +1438,142 @@ export class IllustratedStage {
     ctx.restore();
   }
 
+  private drawStoryVisitor(ctx: CanvasRenderingContext2D, visitor: StoryVisitorSpec): void {
+    const { x: rx, y: ry, w: rw, h: rh } = this.drawRect;
+    const uv = roomToUV(visitor.gx, visitor.gy);
+    const px = rx + uv.u * rw;
+    const py = ry + uv.v * rh;
+    const key: AssetKey =
+      visitor.spriteKind === 'woman'
+        ? 'womanIdle'
+        : visitor.spriteKind === 'man2'
+          ? 'man2Idle'
+          : 'manIdle';
+    const spr = this.imgs.get(key);
+    if (!spr || !spr.complete || spr.naturalWidth === 0) return;
+
+    const h = rh * 0.295;
+    const w = h * (spr.naturalWidth / spr.naturalHeight);
+    const breathY = 1.0 + Math.sin(this.clock * 2.2) * 0.008;
+    const pulse = 0.72 + 0.28 * Math.sin(this.clock * 4.5);
+
+    ctx.save();
+    // Spotlight ring under the visiting cast character
+    ctx.strokeStyle = visitor.accentColor;
+    ctx.lineWidth = 2.4;
+    ctx.globalAlpha = pulse;
+    ctx.beginPath();
+    ctx.ellipse(px, py + rh * 0.004, w * 0.48, rh * 0.020, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = 'rgba(42, 24, 14, 0.30)';
+    ctx.beginPath();
+    ctx.ellipse(px, py + rh * 0.004, w * 0.36, rh * 0.014, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(px, py);
+    ctx.scale(2 - breathY, breathY);
+    ctx.drawImage(spr, -w / 2, -h * 0.96, w, h);
+    ctx.restore();
+  }
+
+  private drawMorningShutter(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    amt: number
+  ): void {
+    // Corrugated warm steel shutter over the accordion doorway opening (u: 0.675..0.775, v: 0.41..0.78)
+    const x = rx + 0.676 * rw;
+    const y = ry + 0.418 * rh;
+    const w = 0.098 * rw;
+    const h = 0.34 * rh * amt;
+    if (h < 2) return;
+
+    ctx.save();
+    ctx.transform(1, 0.43, 0, 1, x, y);
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, '#5a5047');
+    grad.addColorStop(0.5, '#7c7064');
+    grad.addColorStop(1, '#4b423b');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#2d221b';
+    ctx.lineWidth = 2;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeRect(0, 0, w, h);
+
+    // Horizontal corrugated slats
+    ctx.strokeStyle = 'rgba(26, 18, 12, 0.38)';
+    ctx.lineWidth = 1.2;
+    for (let sy = 10; sy < h - 4; sy += 10) {
+      ctx.beginPath();
+      ctx.moveTo(2, sy);
+      ctx.lineTo(w - 2, sy);
+      ctx.stroke();
+    }
+    // Bottom handle rail
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(w * 0.32, h - 7, w * 0.36, 4);
+    ctx.restore();
+  }
+
+  private drawCounterSlides(
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number
+  ): void {
+    const startUV = roomToUV(0.37, 0.36);
+    const endUV = roomToUV(0.57, 0.36);
+    for (const fx of this.counterSlides) {
+      const t = Math.min(1, fx.life / fx.maxLife);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const u = startUV.u + (endUV.u - startUV.u) * ease;
+      const v = startUV.v + (endUV.v - startUV.v) * ease - 0.11 - Math.sin(t * Math.PI) * 0.025;
+      const px = rx + u * rw;
+      const py = ry + v * rh;
+      ctx.save();
+      ctx.globalAlpha = 1 - t * 0.85;
+      ctx.fillStyle = fx.color;
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(px - 10, py - 6, 20, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   /** Drawn strictly ABOVE all walls & counter glass so badges never clip or ghost! */
-  private drawCustomerOverlays(ctx: CanvasRenderingContext2D): void {
+  private drawCustomerOverlays(ctx: CanvasRenderingContext2D, storyVisitor: StoryVisitorSpec | null = null): void {
     const { x: rx, y: ry, w: rw, h: rh } = this.drawRect;
     const h = rh * 0.28;
+
+    if (storyVisitor) {
+      const uv = roomToUV(storyVisitor.gx, storyVisitor.gy);
+      const px = rx + uv.u * rw;
+      const py = ry + uv.v * rh - h * 1.07;
+      ctx.save();
+      ctx.font = '800 10px "Space Grotesk", system-ui, sans-serif';
+      const tw = ctx.measureText(storyVisitor.label).width + 18;
+      ctx.fillStyle = 'rgba(24, 16, 12, 0.94)';
+      ctx.strokeStyle = storyVisitor.accentColor;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(px - tw / 2, py - 11, tw, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(storyVisitor.label, px, py);
+      ctx.restore();
+    }
 
     for (const cust of this.customers.values()) {
       if (cust.leaving || cust.gx > 0.94) continue;

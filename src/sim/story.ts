@@ -529,7 +529,7 @@ export function buildCasebook(state: {
       act: 1,
       summary:
         'Auntie Joke paid ₦640,000 off-book and wrote "DO NOT DISPENSE" across the carton manifest three weeks before she passed.',
-      unlocked: state.day >= 2 || seen.has('sade_stays') || state.clues >= 1,
+      unlocked: seen.has('sade_stays') || state.clues >= 1,
     },
     {
       id: 'clue_idumota_van',
@@ -537,7 +537,7 @@ export function buildCasebook(state: {
       act: 2,
       summary:
         'Grey-market artemether packs arrive with cloned NAFDAC holograms. Scratching the silver MAS foil reveals recycled PINs.',
-      unlocked: state.day >= 14 || seen.has('dele_pitch') || state.clues >= 2,
+      unlocked: seen.has('dele_pitch') || state.clues >= 2,
     },
     {
       id: 'clue_okonkwo_warehouse',
@@ -545,7 +545,7 @@ export function buildCasebook(state: {
       act: 2,
       summary:
         'The poisoned batch Auntie Joke burned came from Okonkwo’s own Apapa depot. Her ₦4.2M debt was the price of saving Bode Thomas.',
-      unlocked: state.day >= 18 || seen.has('fifth_line_truth') || state.clues >= 3,
+      unlocked: seen.has('fifth_line_truth') || state.clues >= 3,
     },
     {
       id: 'clue_nafdac_warrant',
@@ -553,7 +553,7 @@ export function buildCasebook(state: {
       act: 3,
       summary:
         'Verified MAS receipts and Auntie Joke’s ledger tie the counterfeit syndicate directly to the Apapa warehouse — enough to wipe the Chief’s claim.',
-      unlocked: state.day >= 24 || seen.has('agency_sting') || state.clues >= 4,
+      unlocked: seen.has('agency_sting') || state.clues >= 4,
     },
   ];
 

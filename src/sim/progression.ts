@@ -2302,6 +2302,14 @@ export class StoreRun {
     return report;
   }
 
+  /** Marks the Day 1 cold-open intro complete, optionally crediting an opening float. */
+  public completeOnboarding(bonusCash = 0): void {
+    this.s.onboardingStep = Math.max(1, this.s.onboardingStep);
+    if (bonusCash > 0) {
+      this.s.cash += Math.round(bonusCash);
+    }
+  }
+
   /** The player's day-90 choice. Ignored once the season is already resolved. */
   public adjustTrust(delta: number): number {
     this.s.trust = Math.max(0, Math.min(100, this.s.trust + delta));

@@ -1,6 +1,6 @@
 import { PRODUCTS_BY_ID, QueuedCustomer, ShelfCategory, TriageAction } from '../../sim/progression';
 
-export type TriageScenarioKind = 'standard' | 'haggle' | 'rx_dilemma' | 'pos_lag';
+export type TriageScenarioKind = 'standard' | 'haggle' | 'rx_dilemma' | 'pos_lag' | 'symptom_consult';
 
 export interface TriageOption {
   key: '1' | '2' | '3' | '4';
@@ -9,6 +9,16 @@ export interface TriageOption {
   tag: string;
   tone: 'primary' | 'trust' | 'risk' | 'muted';
   minUnits: number;
+  /** Present on symptom_consult options to judge whether the player picked the right clinical match. */
+  diagnosisMatch?: 'correct' | 'wrong';
+}
+
+export interface RxSlipSummary {
+  doctor: string;
+  clinic: string;
+  dateLabel: string;
+  stamped: boolean;
+  issue: string;
 }
 
 export interface TriagePrompt {
@@ -21,6 +31,15 @@ export interface TriagePrompt {
   itemsNeeded: number;
   category: ShelfCategory;
   options: TriageOption[];
+  /** Shown on rx_dilemma cards so the player can visually inspect the missing/expired script. */
+  rxSlip?: RxSlipSummary;
+  /** True on symptom_consult so the card hides the answer in the header until diagnosed! */
+  hideProductInHeader?: boolean;
+}
+
+export interface TriageBuildOpts {
+  /** Enables hands-on symptom diagnosis consultations (hidden medicine name + clinical choices). */
+  enableSymptomConsult?: boolean;
 }
 
 /** Product-specific Lagos pharmacy dialogue so quotes ALWAYS match the medicine requested. */
@@ -71,6 +90,68 @@ const PRODUCT_QUOTES: Record<string, string[]> = {
   ],
 };
 
+/** Symptom-only quotes (never naming the drug) for hands-on pharmacist consultations. */
+const SYMPTOM_CONSULT_CASES: Record<
+  string,
+  { symptomQuote: string; correctLabel: string; distractors: [string, string] }
+> = {
+  prd_painaway_500: {
+    symptomQuote: 'Pharmacist, throbbing tension headache and stiff neck from Eko Bridge fumes — no fever, no bitter mouth. What should I take?',
+    correctLabel: 'Painaway 500 (Analgesic)',
+    distractors: ['Malaguard Forte (Antimalarial)', 'Stomacare (Antacid)'],
+  },
+  prd_feverease_extra: {
+    symptomQuote: 'My whole body feels hot and achy since dawn, mild temperature spike — I just need quick fever & ache relief.',
+    correctLabel: 'FeverEase Extra (Antipyretic)',
+    distractors: ['Coughcalm Elixir (Syrup)', 'Wounda-Seal (Antiseptic)'],
+  },
+  prd_malaguard_forte: {
+    symptomQuote: 'Evening chills, bitter taste in my mouth, joint aches since Surulere rains started — please advise!',
+    correctLabel: 'Malaguard Forte (ACT Course)',
+    distractors: ['Stomacare (Heartburn)', 'Vitaboost (Multivitamin)'],
+  },
+  prd_coughcalm_elixir: {
+    symptomQuote: 'Tickling dry cough keeping the whole compound awake since rain beat me on Tuesday — chest feels tight.',
+    correctLabel: 'Coughcalm Elixir (Cough Syrup)',
+    distractors: ['Painaway 500 (Headache)', 'Malaguard Forte (Malaria)'],
+  },
+  prd_stomacare_susp: {
+    symptomQuote: 'Burning acid right under my breastbone after late-night suya — feels like pepper in my stomach!',
+    correctLabel: 'Stomacare Suspension (Antacid)',
+    distractors: ['Malaguard Forte (Malaria)', 'FeverEase Extra (Fever)'],
+  },
+  prd_kidease_paediatric: {
+    symptomQuote: 'My three-year-old is crying with warm forehead and teething discomfort — I need a gentle child-safe dose only.',
+    correctLabel: 'KidEase Paediatric Syrup',
+    distractors: ['Painaway 500 (Adult Tablet)', 'Clavumed 625 (Adult Rx)'],
+  },
+  prd_wounda_seal: {
+    symptomQuote: 'Rusty iron sheet caught my forearm near the bus stop — bleeding stopped, I need to clean and dress it cleanly.',
+    correctLabel: 'Wounda-Seal Antiseptic Pack',
+    distractors: ['Stomacare (Stomach)', 'Coughcalm (Cough Syrup)'],
+  },
+  prd_vitaboost_complex: {
+    symptomQuote: 'I just cleared malaria last week, appetite is back, but my legs still feel weak at work. Anything to rebuild strength?',
+    correctLabel: 'Vitaboost Complex Softgels',
+    distractors: ['Clavumed 625 (Antibiotic)', 'Stomacare (Antacid)'],
+  },
+  prd_bpsteady_5: {
+    symptomQuote: 'My morning blood-pressure cuff read high again and I just ran out of my daily maintenance tablets.',
+    correctLabel: 'BP-Steady 5 Refill',
+    distractors: ['FeverEase Extra (Fever)', 'Coughcalm Elixir (Syrup)'],
+  },
+  prd_clavumed_625: {
+    symptomQuote: 'Doctor at LUTH confirmed bacterial throat infection and sent me with this valid stamped script.',
+    correctLabel: 'Clavumed 625 (Stamped Rx)',
+    distractors: ['Vitaboost Complex (Tonic)', 'Stomacare (Antacid)'],
+  },
+  prd_chillvial_safe: {
+    symptomQuote: 'Maternity clinic sent me for the refrigerated biologic vial — must have stayed strictly between 2–8°C.',
+    correctLabel: 'Chillvial Safe (Cold-Chain)',
+    distractors: ['Painaway 500 (Analgesic)', 'Malaguard Forte (Malaria)'],
+  },
+};
+
 const HAGGLE_LINES = [
   'My pocket tight today o, sister. Cut small discount or half strip for me?',
   'Abeg price don rise everywhere — fit do fair deal or write my name for book?',
@@ -80,6 +161,23 @@ const HAGGLE_LINES = [
 const RX_DILEMMA_LINES = [
   'No doctor paper with me o — just sell me the strong Rx pack, I go pay extra!',
   'I sabi what works for me! Forget prescription, name your price right now.',
+];
+
+const RX_SLIPS: ReadonlyArray<RxSlipSummary> = [
+  {
+    doctor: 'None presented',
+    clinic: 'Verbal request only',
+    dateLabel: 'NO SCRIPT',
+    stamped: false,
+    issue: 'Missing valid doctor signature & clinic stamp',
+  },
+  {
+    doctor: 'Dr. K. Balogun (photocopy)',
+    clinic: 'Surulere Annex',
+    dateLabel: 'EXPIRED · 9 MONTHS OLD',
+    stamped: false,
+    issue: 'Expired photocopy — stamp blurred & unverifiable',
+  },
 ];
 
 const POS_LAG_LINES = [
@@ -100,11 +198,13 @@ const fmtNaira = (n: number): string => `₦${Math.round(n).toLocaleString('en-N
 
 export function buildTriagePrompt(
   cust: QueuedCustomer,
-  revenueMultiplier: number
+  revenueMultiplier: number,
+  opts: TriageBuildOpts = {}
 ): TriagePrompt {
   const prod = PRODUCTS_BY_ID.get(cust.productId);
   const h = hashStr(cust.id);
   const fullPrice = Math.round(cust.revenue * revenueMultiplier);
+  const consultBonusPrice = Math.round(fullPrice * 1.15);
   const cutPrice = Math.max(200, Math.round(fullPrice * 0.85));
   const halfPrice = Math.max(600, Math.round(fullPrice * 0.55));
   const creditNow = Math.round(fullPrice * 0.35);
@@ -118,12 +218,15 @@ export function buildTriagePrompt(
     scenario = 'pos_lag';
   } else if (cust.archetype === 'student' || (cust.archetype === 'mama' && h % 2 === 0)) {
     scenario = 'haggle';
+  } else if (opts.enableSymptomConsult && SYMPTOM_CONSULT_CASES[cust.productId] && h % 3 === 2) {
+    scenario = 'symptom_consult';
   }
 
   const productName = prod?.name ?? cust.category.replace('_', ' ');
   const unitDesc = `${cust.items}× ${prod?.unitDescription ?? 'pack'}`;
 
   if (scenario === 'rx_dilemma') {
+    const rxSlip = RX_SLIPS[h % RX_SLIPS.length];
     return {
       customerId: cust.id,
       scenario,
@@ -133,6 +236,7 @@ export function buildTriagePrompt(
       unitDesc,
       itemsNeeded: cust.items,
       category: cust.category,
+      rxSlip,
       options: [
         {
           key: '1',
@@ -155,6 +259,56 @@ export function buildTriagePrompt(
           action: 'decline',
           label: 'Politely Turn Away',
           tag: 'No Stock Used · −2 Trust',
+          tone: 'muted',
+          minUnits: 0,
+        },
+      ],
+    };
+  }
+
+  if (scenario === 'symptom_consult') {
+    const c = SYMPTOM_CONSULT_CASES[cust.productId];
+    // Deterministically permute the 3 clinical choices so the answer isn't always slot 1!
+    const rawChoices: Array<{ label: string; match: 'correct' | 'wrong' }> = [
+      { label: c.correctLabel, match: 'correct' },
+      { label: c.distractors[0], match: 'wrong' },
+      { label: c.distractors[1], match: 'wrong' },
+    ];
+    const shift = h % 3;
+    const ordered = [
+      rawChoices[shift],
+      rawChoices[(shift + 1) % 3],
+      rawChoices[(shift + 2) % 3],
+    ];
+    const keys: Array<'1' | '2' | '3'> = ['1', '2', '3'];
+    return {
+      customerId: cust.id,
+      scenario,
+      scenarioBadge: 'SYMPTOM CONSULT · +15% BONUS',
+      quote: c.symptomQuote,
+      productName,
+      unitDesc,
+      itemsNeeded: cust.items,
+      category: cust.category,
+      hideProductInHeader: true,
+      options: [
+        ...ordered.map((choice, idx) => ({
+          key: keys[idx],
+          action: (choice.match === 'correct' ? 'dispense' : 'decline') as TriageAction,
+          label: choice.label,
+          tag:
+            choice.match === 'correct'
+              ? `Recommend & Dispense · +${fmtNaira(consultBonusPrice)} if right`
+              : `Recommend & Dispense · +${fmtNaira(consultBonusPrice)} if right`,
+          tone: 'primary' as const,
+          minUnits: choice.match === 'correct' ? cust.items : 0,
+          diagnosisMatch: choice.match,
+        })),
+        {
+          key: '4',
+          action: 'decline',
+          label: 'Refer to Clinic',
+          tag: 'No Stock Used · Safe Deferral',
           tone: 'muted',
           minUnits: 0,
         },

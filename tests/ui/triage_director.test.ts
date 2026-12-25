@@ -74,6 +74,8 @@ describe('TriageDirector.buildTriagePrompt', () => {
       const rxPrompt = buildTriagePrompt(rxCust, 1.0);
       if (rxPrompt.scenario === 'rx_dilemma') {
         foundRx = true;
+        expect(rxPrompt.rxSlip).toBeDefined();
+        expect(rxPrompt.rxSlip?.stamped).toBe(false);
         expect(rxPrompt.options.map((o) => o.action)).toEqual([
           'unprescribed_rx_refuse',
           'unprescribed_rx_sell',
@@ -118,5 +120,30 @@ describe('TriageDirector.buildTriagePrompt', () => {
       expect(prompt.quote.length).toBeGreaterThan(15);
       expect(prompt.options.length).toBeGreaterThanOrEqual(3);
     }
+  });
+
+  it('produces symptom_consult prompts with hidden product header and exactly 1 correct diagnosis', () => {
+    let foundConsult = false;
+    for (let i = 0; i < 40; i++) {
+      const cust = makeCustomer({
+        id: `c_sym_${i}`,
+        archetype: 'regular',
+        productId: 'prd_malaguard_forte',
+        category: 'antimalarial',
+        items: 2,
+      });
+      const prompt = buildTriagePrompt(cust, 1.0, { enableSymptomConsult: true });
+      if (prompt.scenario === 'symptom_consult') {
+        foundConsult = true;
+        expect(prompt.hideProductInHeader).toBe(true);
+        const matches = prompt.options.filter((o) => o.diagnosisMatch === 'correct');
+        const wrongs = prompt.options.filter((o) => o.diagnosisMatch === 'wrong');
+        expect(matches.length).toBe(1);
+        expect(wrongs.length).toBe(2);
+        expect(matches[0].action).toBe('dispense');
+        expect(wrongs.every((w) => w.action === 'decline')).toBe(true);
+      }
+    }
+    expect(foundConsult).toBe(true);
   });
 });
