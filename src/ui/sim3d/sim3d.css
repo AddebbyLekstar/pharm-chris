@@ -26,16 +26,16 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 16px 20px;
+  padding: 12px 16px;
 }
 
-/* ---------- Top Broadcast Scoreboard Bar ---------- */
+/* ---------- Top Broadcast Scoreboard Bar (Slim, Single Strip — Never Drops Into Gameplay!) ---------- */
 .bc-top {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 10px;
+  flex-wrap: nowrap;
 }
 
 .bc-scoreboard {
@@ -88,24 +88,31 @@
   pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .bc-btn {
-  padding: 8px 13px;
-  border-radius: 10px;
-  background: rgba(34, 24, 18, 0.84);
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgba(34, 24, 18, 0.86);
   backdrop-filter: blur(14px);
   border: 1px solid rgba(244, 212, 160, 0.32);
   color: #f8f2e8;
   font-family: 'Space Grotesk', sans-serif;
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.bc-btn--icon {
+  padding: 7px 9px;
+  font-size: 0.78rem;
+  letter-spacing: 0;
 }
 .bc-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: #fbbf24; background: rgba(52, 36, 26, 0.92); }
 .bc-btn:disabled {
@@ -335,14 +342,13 @@
   animation: nepaPulse 0.9s infinite;
 }
 
-/* ---------- Mid-Screen Edge Docks (Shelf Stock Rack + Interactive Triage Card) ---------- */
+/* ---------- Mid-Screen Left Shelf Strip (Compact — Leaves 90% of Floor Wide Open) ---------- */
 .bc-mid-overlay {
   flex: 1;
   display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 16px;
-  padding: 12px 0;
+  justify-content: flex-start;
+  align-items: center;
+  padding: 8px 0;
   pointer-events: none;
 }
 
@@ -351,8 +357,91 @@
   pointer-events: auto;
   display: flex;
   flex-direction: column;
+  gap: 5px;
+  width: 126px;
+}
+.rack-bay--unlock {
+  padding: 5px 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #fde68a;
+  opacity: 0.82;
+  border-style: dashed;
+  text-align: center;
+}
+
+/* ---------- Bottom Dock Zone (Decoupled from Top Bar — NEVER Covers Chris, Sade, or Counter!) ---------- */
+.bc-dock-zone {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 6px;
-  width: 146px;
+  pointer-events: none;
+}
+
+/* Compact Horizontal Counter Triage Tray (Docked cleanly at bottom edge!) */
+.triage-dock {
+  display: none;
+  pointer-events: none;
+  width: min(840px, 100%);
+}
+.triage-dock.open {
+  display: block;
+  pointer-events: auto;
+}
+.triage-tray {
+  border-radius: 14px;
+  background: rgba(24, 17, 13, 0.93);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(244, 204, 134, 0.45);
+  box-shadow: 0 16px 42px rgba(10, 6, 3, 0.62);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.triage-tray-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.triage-tray-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.triage-tray-who .triage-badge {
+  margin-bottom: 0;
+}
+.triage-quote-inline {
+  font-size: 0.76rem;
+  color: #f5e6cf;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 440px;
+}
+.triage-opts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 6px;
+}
+.rx-slip--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 0.68rem;
+  color: #fef3c7;
 }
 .rack-bay {
   width: 100%;
@@ -421,31 +510,7 @@
   transition: width 0.25s ease;
 }
 
-/* Top-Right Dock: Interactive Lagos Counter Consultation Triage Card (keeps doorway & generator 100% open!) */
-.triage-dock {
-  pointer-events: none;
-  width: min(330px, 90vw);
-  opacity: 0;
-  transform: translateY(-8px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
-}
-.triage-dock.open {
-  pointer-events: auto;
-  opacity: 1;
-  transform: translateY(0);
-}
-.triage-card {
-  border-radius: 14px;
-  background: rgba(30, 21, 16, 0.92);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(244, 204, 134, 0.42);
-  box-shadow: 0 18px 46px rgba(14, 8, 4, 0.56);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* (Bottom triage dock styling is defined above under .bc-dock-zone) */
 .triage-head {
   display: flex;
   justify-content: space-between;
@@ -642,120 +707,112 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-/* ---------- Morning Shutter Prep Dock ---------- */
+/* ---------- Compact Bottom Morning Shutter Prep Ribbon ---------- */
 .prep-dock {
+  display: none;
   pointer-events: none;
-  width: min(370px, 92vw);
-  opacity: 0;
-  transform: translateY(-8px);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  width: min(920px, 100%);
 }
 .prep-dock.open {
+  display: block;
   pointer-events: auto;
-  opacity: 1;
-  transform: translateY(0);
 }
-.prep-card {
+.prep-ribbon {
   border-radius: 14px;
-  background: rgba(28, 20, 15, 0.94);
+  background: rgba(24, 17, 13, 0.94);
   backdrop-filter: blur(16px);
-  border: 1px solid rgba(251, 191, 36, 0.45);
-  box-shadow: 0 20px 50px rgba(10, 6, 3, 0.62);
-  padding: 13px 15px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.prep-head {
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  box-shadow: 0 18px 46px rgba(10, 6, 3, 0.64);
+  padding: 11px 15px;
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
+  gap: 16px;
+}
+.prep-ribbon-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.prep-ribbon-meta {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.prep-ribbon-meta .triage-badge {
+  margin-bottom: 0;
+}
+.prep-weather-inline {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: #e7cfa8;
 }
 .prep-title {
-  font-size: 0.94rem;
+  font-size: 0.9rem;
   font-weight: 800;
   color: #fffbeb;
   line-height: 1.25;
 }
-.prep-weather {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.58rem;
-  font-weight: 700;
-  color: #e7cfa8;
-  white-space: nowrap;
+.prep-sub {
+  font-size: 0.74rem;
+  color: #dfd0ba;
+  line-height: 1.35;
 }
 .prep-risk--high {
   color: #fca5a5;
 }
-.prep-note {
-  font-size: 0.76rem;
-  line-height: 1.42;
-  color: #e9dcc6;
-  background: rgba(255, 240, 210, 0.06);
-  border-left: 2px solid #fbbf24;
-  padding: 6px 9px;
-  border-radius: 0 8px 8px 0;
-}
-.prep-controls {
+.prep-ribbon-right {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
+  align-items: flex-end;
 }
-.prep-ctrl-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.prep-lbl {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.58rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: #cbd5e1;
-  width: 44px;
-}
-.prep-pills {
-  flex: 1;
+.prep-cycle-row {
   display: flex;
   gap: 5px;
+  flex-wrap: wrap;
+}
+.prep-action-row {
+  display: flex;
+  gap: 6px;
+  width: 100%;
 }
 .prep-pill {
-  flex: 1;
-  padding: 5px 6px;
+  padding: 5px 9px;
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(244, 212, 160, 0.24);
-  color: #e7dccb;
+  border: 1px solid rgba(244, 212, 160, 0.28);
+  color: #f3e6d3;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.58rem;
+  font-size: 0.6rem;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .prep-pill:hover {
   border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.22);
 }
 .prep-pill--on {
-  background: rgba(217, 119, 6, 0.34);
-  border-color: #fbbf24;
+  background: rgba(217, 119, 6, 0.26);
+  border-color: rgba(251, 191, 36, 0.62);
   color: #fffbeb;
 }
-.prep-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.prep-pill--warn {
+  background: rgba(185, 28, 28, 0.35);
+  border-color: rgba(248, 113, 113, 0.75);
+  color: #fecaca;
 }
 .prep-open-btn {
-  width: 100%;
-  padding: 10px 14px;
-  font-size: 0.76rem;
-  letter-spacing: 0.09em;
+  padding: 8px 14px;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
 }
 
 /* ---------- Shop-Floor Story Theatre (Bottom Visual-Novel Dock) ---------- */
@@ -1078,30 +1135,49 @@
   gap: 8px;
 }
 
-/* ---------- Responsive Layouts (Tablet & Mobile Portrait) ---------- */
-@media (max-width: 900px) {
+/* ---------- Responsive Layouts (Tablet, Split-Pane & Mobile Portrait) ---------- */
+@media (max-width: 960px) {
   .sim3d-hud {
     padding: 10px 12px;
   }
+  .bc-top {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
   .bc-brand {
-    padding: 7px 10px;
-    font-size: 0.72rem;
+    padding: 7px 9px;
+    font-size: 0.7rem;
   }
   .bc-cell {
-    padding: 5px 9px;
+    padding: 5px 8px;
   }
   .bc-v {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
   }
   .bc-btn {
-    padding: 6px 10px;
-    font-size: 0.64rem;
+    padding: 6px 9px;
+    font-size: 0.62rem;
   }
   .shelf-rack {
-    width: 124px;
+    width: 112px;
   }
-  .triage-dock {
-    width: min(300px, 88vw);
+  .prep-ribbon {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .prep-ribbon-right {
+    align-items: stretch;
+  }
+  .prep-action-row {
+    justify-content: space-between;
+  }
+  .prep-open-btn {
+    flex: 1;
+  }
+  .triage-quote-inline {
+    max-width: 100%;
+    white-space: normal;
   }
 }
 

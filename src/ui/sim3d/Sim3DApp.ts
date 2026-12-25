@@ -251,25 +251,20 @@ export class Sim3DApp {
             <div class="bc-cell"><div class="bc-k">Served</div><div class="bc-v" id="bc-served">0 / 28</div></div>
           </div>
           <div class="bc-status-pills">
-            <div class="bc-pill" id="bc-clock">8:00 AM · MORNING</div>
+            <div class="bc-pill" id="bc-clock">9:00 AM · MORNING</div>
             <div class="bc-pill bc-pill--streak" id="bc-streak" style="display:none">🔥 STREAK ×2</div>
-            <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">⚡ RUSH HOUR · +15%</div>
-            <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">❄️ FRIDGE 4.0°C</div>
+            <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">⚡ RUSH · +15%</div>
+            <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">❄️ 4.0°C</div>
           </div>
         </div>
 
-        <div class="bc-right-stack">
-          <div class="bc-controls">
-            <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">⚡ NEPA OUT · START GEN (G)</button>
-            <button type="button" class="bc-btn" id="bc-mas" title="Inspect a stock carton with the NAFDAC MAS silver scratch foil (V)">🔍 MAS CHECK</button>
-            <button type="button" class="bc-btn" id="bc-cam">VIEW · DIORAMA</button>
-            <button type="button" class="bc-btn" id="bc-music">♪ MUSIC ON</button>
-            <button type="button" class="bc-btn" id="bc-casebook">CASEBOOK (J)</button>
-            <button type="button" class="bc-btn bc-btn--accent" id="bc-invest">INVEST (I)</button>
-          </div>
-          <!-- Docked cleanly at top-right so doorway, iron gate & outdoor generator stay 100% unobstructed! -->
-          <div class="triage-dock" id="triage-dock"></div>
-          <div class="prep-dock" id="prep-dock"></div>
+        <div class="bc-controls">
+          <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">⚡ GEN (G)</button>
+          <button type="button" class="bc-btn" id="bc-mas" title="NAFDAC MAS Scratch Check (V)">🔍 MAS</button>
+          <button type="button" class="bc-btn" id="bc-casebook" title="Casebook & Ledger (J)">CASEBOOK</button>
+          <button type="button" class="bc-btn bc-btn--accent" id="bc-invest" title="Store Investment & Policy (I)">INVEST</button>
+          <button type="button" class="bc-btn bc-btn--icon" id="bc-cam" title="Toggle Camera View (C)">🎥</button>
+          <button type="button" class="bc-btn bc-btn--icon" id="bc-music" title="Toggle Music & SFX (M)">♪</button>
         </div>
       </div>
 
@@ -277,10 +272,14 @@ export class Sim3DApp {
         <div class="shelf-rack" id="shelf-rack"></div>
       </div>
 
-      <div class="bc-bottom">
-        <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · V MAS CHECK · G GEN · WASD / CLICK FLOOR</div>
-        <div class="bc-objective"><span class="bc-dot"></span><span id="bc-obj-text">Welcome to Bode Thomas — greet your first patient!</span></div>
-        <div class="bc-keys-hint" id="bc-queue-hint">QUEUE: 0</div>
+      <div class="bc-dock-zone">
+        <div class="triage-dock" id="triage-dock"></div>
+        <div class="prep-dock" id="prep-dock"></div>
+        <div class="bc-bottom" id="bc-bottom">
+          <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · V MAS · G GEN</div>
+          <div class="bc-objective"><span class="bc-dot"></span><span id="bc-obj-text">Welcome to Bode Thomas — greet your first patient!</span></div>
+          <div class="bc-keys-hint" id="bc-queue-hint">QUEUE: 0</div>
+        </div>
       </div>
     `;
   }
@@ -425,6 +424,7 @@ export class Sim3DApp {
   private clearPrepDock(): void {
     this.prepHost.innerHTML = '';
     this.prepHost.classList.remove('open');
+    this.syncBottomVisibility();
   }
 
   private liftShutterAndStartShift(): void {
@@ -446,77 +446,68 @@ export class Sim3DApp {
     const r = this.run;
     const b = r.morningBulletin;
     const stances: PriceStance[] = ['under', 'fair', 'premium'];
+    const nextStance = stances[(stances.indexOf(r.priceStance) + 1) % stances.length];
+    const nextHours = TRADING_HOURS_IDS[(TRADING_HOURS_IDS.indexOf(r.tradingHours) + 1) % TRADING_HOURS_IDS.length];
+    const nextSup: SupplierMode = r.supplierMode === 'verified' ? 'dele_fast' : 'verified';
+
     this.prepHost.innerHTML = `
-      <div class="prep-card">
-        <div class="prep-head">
-          <div>
-            <div class="triage-badge triage-badge--haggle">MORNING PREP · DAY ${r.day}/${RUN_CONFIG.seasonLength}</div>
-            <div class="prep-title">${b.headline}</div>
+      <div class="prep-ribbon">
+        <div class="prep-ribbon-info">
+          <div class="prep-ribbon-meta">
+            <span class="triage-badge triage-badge--haggle">MORNING PREP · DAY ${r.day}/${RUN_CONFIG.seasonLength}</span>
+            <span class="prep-weather-inline">${b.weather === 'rainy' ? '🌧 RAIN' : b.weather === 'humid' ? '🌤 HUMID' : '☀ SUNNY'} · <b class="${b.nepaRisk === 'high' ? 'prep-risk--high' : ''}">NEPA ${b.nepaRisk.toUpperCase()}</b></span>
           </div>
-          <div class="prep-weather">
-            <span>${b.weather === 'rainy' ? '🌧 RAIN' : b.weather === 'humid' ? '🌤 HUMID' : '☀ SUNNY'}</span>
-            <span class="${b.nepaRisk === 'high' ? 'prep-risk--high' : ''}">NEPA ${b.nepaRisk.toUpperCase()}</span>
-          </div>
+          <div class="prep-title">${b.headline}</div>
+          <div class="prep-sub">${b.streetNote}</div>
         </div>
-        <div class="prep-note">${b.streetNote}</div>
-        <div class="prep-controls">
-          <div class="prep-ctrl-row">
-            <span class="prep-lbl">PRICE</span>
-            <div class="prep-pills">
-              ${stances
-                .map((st) => `<button type="button" class="prep-pill ${r.priceStance === st ? 'prep-pill--on' : ''}" data-prep-stance="${st}">${PRICE_STANCE[st].label}</button>`)
-                .join('')}
-            </div>
+
+        <div class="prep-ribbon-right">
+          <div class="prep-cycle-row">
+            <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-stance" title="Click to cycle Counter Pricing">PRICE: ${PRICE_STANCE[r.priceStance].label}</button>
+            <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-hours" title="Click to cycle Trading Hours">HOURS: ${r.tradingHours.toUpperCase()}</button>
+            <button type="button" class="prep-pill ${r.supplierMode === 'dele_fast' ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-cycle-sup" title="Click to switch Supplier">STOCK: ${r.supplierMode === 'dele_fast' ? 'DELE −35%' : 'VERIFIED'}</button>
           </div>
-          <div class="prep-ctrl-row">
-            <span class="prep-lbl">HOURS</span>
-            <div class="prep-pills">
-              ${TRADING_HOURS_IDS.map((hId) => `<button type="button" class="prep-pill ${r.tradingHours === hId ? 'prep-pill--on' : ''}" data-prep-hours="${hId}">${hId.toUpperCase()}</button>`).join('')}
-            </div>
+          <div class="prep-action-row">
+            <button type="button" class="bc-btn" id="prep-restock">Restock (R)</button>
+            <button type="button" class="bc-btn bc-btn--accent prep-open-btn" id="prep-open">LIFT SHUTTER & OPEN (Space)</button>
           </div>
-          <div class="prep-ctrl-row">
-            <span class="prep-lbl">STOCK</span>
-            <div class="prep-pills">
-              <button type="button" class="prep-pill ${r.supplierMode === 'verified' ? 'prep-pill--on' : ''}" data-prep-sup="verified">VERIFIED</button>
-              <button type="button" class="prep-pill ${r.supplierMode === 'dele_fast' ? 'prep-pill--on' : ''}" data-prep-sup="dele_fast">DELE (−35%)</button>
-            </div>
-          </div>
-        </div>
-        <div class="prep-actions">
-          <button type="button" class="bc-btn" id="prep-restock">Top Up Low Shelf (R)</button>
-          <button type="button" class="bc-btn bc-btn--accent prep-open-btn" id="prep-open">LIFT SHUTTER & OPEN SHOP (Space)</button>
         </div>
       </div>
     `;
     this.prepHost.classList.add('open');
+    this.syncBottomVisibility();
 
     this.prepHost.querySelector('#prep-open')?.addEventListener('click', () => this.liftShutterAndStartShift());
     this.prepHost.querySelector('#prep-restock')?.addEventListener('click', () => {
       this.unlockAudio();
       this.startSmartRestock(this.lowestStockCategory());
     });
-    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-stance]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.run.setPriceStance(btn.dataset.prepStance as PriceStance);
-        saveRun(this.run);
-        this.paintMorningPrepDock();
-      });
+    this.prepHost.querySelector('#prep-cycle-stance')?.addEventListener('click', () => {
+      this.run.setPriceStance(nextStance);
+      saveRun(this.run);
+      this.paintMorningPrepDock();
     });
-    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-hours]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.run.setTradingHours(btn.dataset.prepHours as TradingHours);
-        saveRun(this.run);
-        this.paintHud();
-        this.paintMorningPrepDock();
-      });
+    this.prepHost.querySelector('#prep-cycle-hours')?.addEventListener('click', () => {
+      this.run.setTradingHours(nextHours);
+      saveRun(this.run);
+      this.paintHud();
+      this.paintMorningPrepDock();
     });
-    this.prepHost.querySelectorAll<HTMLElement>('[data-prep-sup]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.run.setSupplierMode(btn.dataset.prepSup as SupplierMode);
-        saveRun(this.run);
-        this.paintMorningPrepDock();
-      });
+    this.prepHost.querySelector('#prep-cycle-sup')?.addEventListener('click', () => {
+      this.run.setSupplierMode(nextSup);
+      saveRun(this.run);
+      this.paintMorningPrepDock();
     });
+  }
+
+  private syncBottomVisibility(): void {
+    const bottom = this.hudEl.querySelector('#bc-bottom') as HTMLElement | null;
+    if (!bottom) return;
+    const hide =
+      this.prepHost.classList.contains('open') ||
+      this.triageHost.classList.contains('open') ||
+      this.theatreHost.classList.contains('open');
+    bottom.style.display = hide ? 'none' : '';
   }
 
   private isCategoryLicensed(cat: ShelfCategory): boolean {
@@ -729,6 +720,7 @@ export class Sim3DApp {
     this.currentPrompt = null;
     this.triageHost.innerHTML = '';
     this.triageHost.classList.remove('open');
+    this.syncBottomVisibility();
   }
 
   private startFreshRun(): void {
@@ -756,14 +748,20 @@ export class Sim3DApp {
   private toggleCamera(): void {
     this.camMode = this.camMode === 'diorama' ? 'closeup' : 'diorama';
     const btn = this.hudEl.querySelector('#bc-cam');
-    if (btn) btn.textContent = this.camMode === 'diorama' ? 'VIEW · DIORAMA' : 'VIEW · CLOSE-UP';
+    if (btn) {
+      btn.textContent = this.camMode === 'diorama' ? '🎥' : '🔎';
+      btn.setAttribute('title', this.camMode === 'diorama' ? 'Camera: Diorama (C)' : 'Camera: Close-Up (C)');
+    }
   }
 
   private toggleMusic(): void {
     const muted = lagosMusic.toggleMute();
     soundFx.isMuted = muted;
     const btn = this.hudEl.querySelector('#bc-music');
-    if (btn) btn.textContent = muted ? '♪ MUSIC OFF' : '♪ MUSIC ON';
+    if (btn) {
+      btn.textContent = muted ? '🔇' : '♪';
+      btn.setAttribute('title', muted ? 'Audio Muted (M)' : 'Audio On (M)');
+    }
   }
 
   private pullGenerator(): void {
@@ -1183,22 +1181,33 @@ export class Sim3DApp {
 
   private paintShelfRack(): void {
     const cap = this.run.shelfCapacity;
-    const html = SHELF_META.map((m) => {
-      const licensed = this.isCategoryLicensed(m.cat);
-      const count = this.run.shelfLevels[m.cat] ?? 0;
-      const pct = Math.min(100, Math.round((count / Math.max(1, cap)) * 100));
-      const stateCls = !licensed ? 'locked' : count === 0 ? 'empty' : count <= 3 ? 'low' : 'ok';
-      return `
-        <button type="button" class="rack-bay rack-bay--${stateCls}" data-restock="${m.cat}" title="${licensed ? `Click to auto-restock ${m.label}` : `Unlock ${m.label} in Invest (I)`}">
+    const licensedMetas = SHELF_META.filter((m) => this.isCategoryLicensed(m.cat));
+    const lockedCount = SHELF_META.length - licensedMetas.length;
+
+    const baysHtml = licensedMetas
+      .map((m) => {
+        const count = this.run.shelfLevels[m.cat] ?? 0;
+        const pct = Math.min(100, Math.round((count / Math.max(1, cap)) * 100));
+        const stateCls = count === 0 ? 'empty' : count <= 3 ? 'low' : 'ok';
+        return `
+        <button type="button" class="rack-bay rack-bay--${stateCls}" data-restock="${m.cat}" title="Click to auto-restock ${m.label}">
           <div class="rack-top">
             <span class="rack-dot" style="background:${m.color}"></span>
             <span class="rack-name">${m.short}</span>
-            <span class="rack-num">${licensed ? `${count}/${cap}` : '🔒'}</span>
+            <span class="rack-num">${count}/${cap}</span>
           </div>
-          <div class="rack-bar"><div class="rack-fill" style="width:${licensed ? pct : 0}%;background:${m.color}"></div></div>
+          <div class="rack-bar"><div class="rack-fill" style="width:${pct}%;background:${m.color}"></div></div>
         </button>
       `;
-    }).join('');
+      })
+      .join('');
+
+    const unlockHtml =
+      lockedCount > 0
+        ? `<button type="button" class="rack-bay rack-bay--unlock" id="rack-unlock-btn" title="Unlock more medicine bays in Invest (I)">+ ${lockedCount} LOCKED · INVEST</button>`
+        : '';
+
+    const html = baysHtml + unlockHtml;
     if (this.rackHost.dataset.sig !== html) {
       this.rackHost.dataset.sig = html;
       this.rackHost.innerHTML = html;
@@ -1207,6 +1216,10 @@ export class Sim3DApp {
           this.unlockAudio();
           this.startSmartRestock(btn.dataset.restock as ShelfCategory);
         });
+      });
+      this.rackHost.querySelector('#rack-unlock-btn')?.addEventListener('click', () => {
+        this.unlockAudio();
+        this.openInvestment();
       });
     }
   }
@@ -1233,11 +1246,12 @@ export class Sim3DApp {
       const needsRestock = stock < prompt.itemsNeeded;
 
       this.triageHost.innerHTML = `
-        <div class="triage-card">
-          <div class="triage-head">
-            <div>
-              <div class="triage-badge triage-badge--${prompt.scenario}">${prompt.scenarioBadge}</div>
-              <div class="triage-name">${front.name}</div>
+        <div class="triage-tray">
+          <div class="triage-tray-top">
+            <div class="triage-tray-who">
+              <span class="triage-badge triage-badge--${prompt.scenario}">${prompt.scenarioBadge}</span>
+              <span class="triage-name">${front.name}</span>
+              <span class="triage-quote-inline">“${prompt.quote}”</span>
             </div>
             <div class="triage-req">
               <b>${prompt.hideProductInHeader ? 'Clinical Consult' : prompt.productName}</b>
@@ -1245,29 +1259,27 @@ export class Sim3DApp {
             </div>
           </div>
           <div class="triage-pat-track"><div class="triage-pat-fill" id="triage-pat-fill" style="width:${patPct}%"></div></div>
-          <div class="triage-quote">“${prompt.quote}”</div>
           ${
             prompt.rxSlip
-              ? `<div class="rx-slip">
-                   <div class="rx-slip-top"><span>RX SCRIPT CHECK</span><span class="rx-slip-flag">${prompt.rxSlip.dateLabel}</span></div>
-                   <div class="rx-slip-line"><b>${prompt.rxSlip.doctor}</b> · ${prompt.rxSlip.clinic}</div>
-                   <div class="rx-slip-issue">⚠ ${prompt.rxSlip.issue}</div>
+              ? `<div class="rx-slip rx-slip--inline">
+                   <span class="rx-slip-flag">${prompt.rxSlip.dateLabel}</span>
+                   <span><b>${prompt.rxSlip.doctor}</b> (${prompt.rxSlip.clinic}) — ⚠ ${prompt.rxSlip.issue}</span>
                  </div>`
               : ''
           }
-          ${
-            needsRestock && this.isCategoryLicensed(prompt.category)
-              ? `<button type="button" class="triage-opt triage-opt--restock" id="triage-restock">
-                   <span class="triage-key">R</span>
-                   <span class="triage-opt-body"><b>Auto-Restock ${prompt.category.replace('_', ' ').toUpperCase()} (Need ${prompt.itemsNeeded})</b><span>Chris grabs crates & returns to counter</span></span>
-                 </button>`
-              : ''
-          }
-          <div class="triage-opts">
+          <div class="triage-opts-grid">
+            ${
+              needsRestock && this.isCategoryLicensed(prompt.category)
+                ? `<button type="button" class="triage-opt triage-opt--restock" id="triage-restock">
+                     <span class="triage-key">R</span>
+                     <span class="triage-opt-body"><b>Auto-Restock ${prompt.category.replace('_', ' ').toUpperCase()}</b><span>Need ${prompt.itemsNeeded} on shelf</span></span>
+                   </button>`
+                : ''
+            }
             ${prompt.options
               .map((o, idx) => {
                 const blocked = o.minUnits > 0 && stock < o.minUnits;
-                const subTag = blocked ? `Need ${o.minUnits} on shelf (have ${stock})` : o.tag;
+                const subTag = blocked ? `Need ${o.minUnits} (have ${stock})` : o.tag;
                 return `
               <button type="button" class="triage-opt triage-opt--${o.tone}" data-triage="${o.action}" data-cid="${front.id}" data-min="${o.minUnits}" data-opt-idx="${idx}" ${blocked ? 'disabled' : ''}>
                 <span class="triage-key">${o.key}</span>
@@ -1279,6 +1291,7 @@ export class Sim3DApp {
         </div>
       `;
       this.triageHost.classList.add('open');
+      this.syncBottomVisibility();
 
       this.triageHost.querySelector('#triage-restock')?.addEventListener('click', () => {
         this.unlockAudio();
@@ -1333,6 +1346,7 @@ export class Sim3DApp {
     this.activeStorySpeaker = beat.speaker;
     this.activeStoryVisitor = visitorPlacementFor(beat.speaker);
     this.theatreHost.classList.add('open');
+    this.syncBottomVisibility();
     soundFx.playActSting?.();
     this.cleanupTheatre = mountStoryTheatre(this.theatreHost, beat, (choiceId) => {
       this.closeStoryTheatre();
@@ -1347,6 +1361,7 @@ export class Sim3DApp {
     this.theatreHost.innerHTML = '';
     this.activeStoryVisitor = null;
     this.activeStorySpeaker = null;
+    this.syncBottomVisibility();
   }
 
   private openStoryModal(beat: StoryBeat): void {

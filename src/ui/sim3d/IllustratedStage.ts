@@ -400,12 +400,12 @@ export class IllustratedStage {
   private servedIds = new Set<string>();
 
   private walkers: Array<{ t: number; dir: 1 | -1; kind: 'man' | 'woman'; speed: number }> = [
-    { t: 0.22, dir: 1, kind: 'woman', speed: 0.048 },
-    { t: 0.72, dir: -1, kind: 'man', speed: 0.044 },
+    { t: 0.22, dir: 1, kind: 'woman', speed: 0.045 },
+    { t: 0.72, dir: -1, kind: 'man', speed: 0.045 },
   ];
   private danfos: DanfoVehicle[] = [
-    { t: 0.72, dir: -1, speed: 0.105, laneOffset: 0.0 },
-    { t: 0.18, dir: 1, speed: 0.092, laneOffset: 0.045 },
+    { t: 0.75, dir: -1, speed: 0.095, laneOffset: -0.025 },
+    { t: 0.15, dir: 1, speed: 0.095, laneOffset: 0.075 },
   ];
   private dust: DustMote[] = [];
   private bursts: BurstParticle[] = [];
@@ -1486,37 +1486,50 @@ export class IllustratedStage {
     rh: number,
     amt: number
   ): void {
-    // Corrugated warm steel shutter over the accordion doorway opening (u: 0.675..0.775, v: 0.41..0.78)
-    const x = rx + 0.676 * rw;
-    const y = ry + 0.418 * rh;
-    const w = 0.098 * rw;
-    const h = 0.34 * rh * amt;
-    if (h < 2) return;
+    // Exact isometric doorway parallelogram matching the accordion iron gate posts in diorama_empty.jpg
+    const tl = { x: rx + 0.684 * rw, y: ry + 0.464 * rh };
+    const tr = { x: rx + 0.761 * rw, y: ry + 0.412 * rh };
+    const fullH = 0.312 * rh * amt;
+    if (fullH < 3) return;
+    const bl = { x: tl.x, y: tl.y + fullH };
+    const br = { x: tr.x, y: tr.y + fullH };
 
     ctx.save();
-    ctx.transform(1, 0.43, 0, 1, x, y);
-    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    const grad = ctx.createLinearGradient(tl.x, tl.y, tr.x, br.y);
     grad.addColorStop(0, '#5a5047');
     grad.addColorStop(0.5, '#7c7064');
-    grad.addColorStop(1, '#4b423b');
+    grad.addColorStop(1, '#463d36');
     ctx.fillStyle = grad;
-    ctx.strokeStyle = '#2d221b';
+    ctx.strokeStyle = '#2a1f18';
     ctx.lineWidth = 2;
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeRect(0, 0, w, h);
+    ctx.beginPath();
+    ctx.moveTo(tl.x, tl.y);
+    ctx.lineTo(tr.x, tr.y);
+    ctx.lineTo(br.x, br.y);
+    ctx.lineTo(bl.x, bl.y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-    // Horizontal corrugated slats
-    ctx.strokeStyle = 'rgba(26, 18, 12, 0.38)';
-    ctx.lineWidth = 1.2;
-    for (let sy = 10; sy < h - 4; sy += 10) {
+    // Parallel corrugated steel slats following the exact doorway top slope
+    ctx.strokeStyle = 'rgba(26, 18, 12, 0.42)';
+    ctx.lineWidth = 1.25;
+    const slats = Math.max(1, Math.floor(fullH / 10));
+    for (let i = 1; i < slats; i++) {
+      const f = i / slats;
       ctx.beginPath();
-      ctx.moveTo(2, sy);
-      ctx.lineTo(w - 2, sy);
+      ctx.moveTo(tl.x + 2, tl.y + fullH * f);
+      ctx.lineTo(tr.x - 2, tr.y + fullH * f);
       ctx.stroke();
     }
-    // Bottom handle rail
-    ctx.fillStyle = '#d97706';
-    ctx.fillRect(w * 0.32, h - 7, w * 0.36, 4);
+
+    // Warm brass shutter pull-bar at the bottom edge
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(bl.x + (br.x - bl.x) * 0.28, bl.y + (br.y - bl.y) * 0.28 - 4);
+    ctx.lineTo(bl.x + (br.x - bl.x) * 0.72, bl.y + (br.y - bl.y) * 0.72 - 4);
+    ctx.stroke();
     ctx.restore();
   }
 
