@@ -142,13 +142,18 @@ describe('TriageDirector.buildTriagePrompt', () => {
         expect(wrongs.length).toBe(2);
         expect(matches[0].action).toBe('dispense');
         expect(wrongs.every((w) => w.action === 'decline')).toBe(true);
+        // All 3 clinical dispensing options require the same minUnits so low stock never leaks the answer
+        expect(matches[0].minUnits).toBe(2);
+        expect(wrongs.every((w) => w.minUnits === 2)).toBe(true);
+        // Non-breaking joiner prevents "+₦..." from splitting mid-number across lines
+        expect(matches[0].tag).toContain('+\u2060₦');
       }
     }
     expect(foundConsult).toBe(true);
   });
 
   it('produces pharmacist counsel_check prompts, curated Day 1 steps, and stranger-only POS bounce risk', () => {
-    const cust = makeCustomer({ id: 'c_day1_test', archetype: 'regular' });
+    const cust = makeCustomer({ id: 'c_day1_test', archetype: 'regular', items: 3 });
     // Day 1 curated steps 0..5 walk through standard -> haggle -> symptom -> pos -> counsel -> standard
     expect(buildTriagePrompt(cust, 1.0, { day1Step: 0 }).scenario).toBe('standard');
     expect(buildTriagePrompt(cust, 1.0, { day1Step: 1 }).scenario).toBe('haggle');
@@ -156,8 +161,13 @@ describe('TriageDirector.buildTriagePrompt', () => {
     expect(buildTriagePrompt(cust, 1.0, { day1Step: 3 }).scenario).toBe('pos_lag');
     const counsel = buildTriagePrompt(cust, 1.0, { day1Step: 4 });
     expect(counsel.scenario).toBe('counsel_check');
-    expect(counsel.options.filter((o) => o.diagnosisMatch === 'correct').length).toBe(1);
-    expect(counsel.options.filter((o) => o.diagnosisMatch === 'wrong').length).toBe(1);
+    const safeCounsel = counsel.options.filter((o) => o.diagnosisMatch === 'correct');
+    const unsafeCounsel = counsel.options.filter((o) => o.diagnosisMatch === 'wrong');
+    expect(safeCounsel.length).toBe(1);
+    expect(unsafeCounsel.length).toBe(1);
+    // Both dispensing advice options enforce the same shelf stock gate
+    expect(safeCounsel[0].minUnits).toBe(3);
+    expect(unsafeCounsel[0].minUnits).toBe(3);
 
     // Trusted regulars never bounce POS transfers; strangers can bounce
     let strangerBounceSeen = false;

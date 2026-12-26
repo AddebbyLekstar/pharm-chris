@@ -521,11 +521,16 @@ export class IllustratedStage {
     }
   }
 
-  /** Clear all dynamic customers cleanly on New Game / Reset. */
-  public resetActors(): void {
+  /** Clear queued and departing floor customers when closing/opening a shift. */
+  public clearCustomers(): void {
     this.customers.clear();
     this.leaving = [];
     this.servedIds.clear();
+  }
+
+  /** Clear all dynamic customers cleanly on New Game / Reset. */
+  public resetActors(): void {
+    this.clearCustomers();
     this.playerPath = [];
     this.player.gx = 0.35;
     this.player.gy = 0.37;

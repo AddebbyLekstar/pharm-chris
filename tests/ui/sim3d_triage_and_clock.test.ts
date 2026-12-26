@@ -134,4 +134,13 @@ describe('Triage + StoreRun counter integration', () => {
     expect(computeDebtPace({ day: 10, seasonLength: 30, debt: 3_000_000 }).status).toBe('on_track_renegotiate');
     expect(computeDebtPace({ day: 20, seasonLength: 30, debt: 3_900_000 }).status).toBe('behind');
   });
+
+  it('draining events after manual endDay() prevents stale day_ended from re-firing on the next day tick', () => {
+    const run = StoreRun.create({ seed: 11 });
+    run.endDay();
+    const drained = run.drainEvents();
+    expect(drained.some((e) => e.type === 'day_ended')).toBe(true);
+    const nextTickEvents = run.tick(0.1);
+    expect(nextTickEvents.some((e) => e.type === 'day_ended')).toBe(false);
+  });
 });

@@ -27,6 +27,8 @@
   flex-direction: column;
   justify-content: space-between;
   padding: 12px 16px;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 /* ---------- Top Broadcast Scoreboard Bar (Slim, Single Strip — Never Drops Into Gameplay!) ---------- */
@@ -94,6 +96,10 @@
 }
 
 .bc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   padding: 7px 11px;
   border-radius: 9px;
   background: rgba(34, 24, 18, 0.86);
@@ -109,10 +115,18 @@
   cursor: pointer;
   transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
 }
+.bc-ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  display: block;
+}
 .bc-btn--icon {
   padding: 7px 9px;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   letter-spacing: 0;
+  color: #fffbeb;
+  background: rgba(46, 33, 24, 0.92);
 }
 .bc-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: #fbbf24; background: rgba(52, 36, 26, 0.92); }
 .bc-btn:disabled {
@@ -186,8 +200,14 @@
   position: absolute;
   font-family: 'Space Grotesk', sans-serif;
   font-weight: 800;
-  font-size: 1.05rem;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+  font-size: 0.92rem;
+  background: rgba(18, 12, 8, 0.84);
+  border: 1px solid rgba(255, 240, 210, 0.22);
+  padding: 3px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   transform: translate(-50%, -50%);
   animation: floatPop 1.25s ease-out forwards;
 }
@@ -229,6 +249,19 @@
 .sim-modal::-webkit-scrollbar { width: 7px; }
 .sim-modal::-webkit-scrollbar-track { background: rgba(20, 14, 10, 0.5); border-radius: 99px; }
 .sim-modal::-webkit-scrollbar-thumb { background: rgba(244, 200, 128, 0.45); border-radius: 99px; }
+.sim-modal-sticky-head {
+  position: sticky;
+  top: -22px;
+  z-index: 5;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: -22px -24px 0;
+  padding: 14px 24px 10px;
+  background: rgba(26, 18, 14, 0.98);
+  border-bottom: 1px solid rgba(245, 200, 130, 0.18);
+}
 .sim-modal-kicker {
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.66rem;
@@ -416,6 +449,8 @@
 /* ---------- Bottom Dock Zone (Decoupled from Top Bar — NEVER Covers Chris, Sade, or Counter!) ---------- */
 .bc-dock-zone {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -812,16 +847,21 @@
   gap: 6px;
   flex-shrink: 0;
   align-items: flex-end;
+  min-width: 0;
+  max-width: 100%;
 }
 .prep-cycle-row {
   display: flex;
   gap: 5px;
   flex-wrap: wrap;
+  max-width: 100%;
 }
 .prep-action-row {
   display: flex;
   gap: 6px;
   width: 100%;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .prep-pill {
   padding: 5px 9px;
@@ -1504,10 +1544,52 @@
   }
   .bc-controls {
     justify-content: flex-start;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
   }
   .triage-dock,
   .prep-dock {
     width: 100%;
+    max-width: 100%;
+  }
+  .prep-ribbon {
+    width: 100%;
+    max-width: 100%;
+    padding: 9px 11px;
+  }
+  .prep-ribbon-right {
+    width: 100%;
+    flex-shrink: 1;
+    align-items: stretch;
+  }
+  .prep-open-btn {
+    white-space: normal;
+    text-align: center;
+    min-width: 0;
+  }
+  .sim-modal-host {
+    padding: 10px;
+  }
+  .sim-modal {
+    max-height: 92dvh;
+    padding: 14px 16px;
+    gap: 8px;
+  }
+  .sim-modal-sticky-head {
+    top: -14px;
+    margin: -14px -16px 0;
+    padding: 11px 16px 8px;
+  }
+  .sim-modal h2 {
+    font-size: 1.15rem;
+  }
+  .sim-row {
+    padding: 7px 10px;
+    font-size: 0.84rem;
+  }
+  .sim-choice {
+    padding: 9px 12px;
   }
   .st-card {
     flex-direction: column;
@@ -1568,5 +1650,113 @@
     justify-content: center;
     font-size: 0.72rem;
     padding: 7px 12px;
+  }
+}
+
+/* ---------- Mobile Landscape Compaction (Short Wide Viewports e.g. 844x390) ---------- */
+@media (max-height: 500px) and (min-width: 641px) {
+  .sim3d-hud {
+    padding: 8px 12px;
+  }
+  .prep-ribbon {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+  }
+  .prep-ribbon-right {
+    align-items: flex-end;
+    flex-shrink: 0;
+    gap: 5px;
+  }
+  .prep-title {
+    font-size: 0.8rem;
+  }
+  .prep-sub {
+    font-size: 0.66rem;
+    line-height: 1.25;
+  }
+  .prep-pill {
+    padding: 4px 7px;
+    font-size: 0.56rem;
+  }
+  .prep-open-btn {
+    padding: 6px 11px;
+    font-size: 0.66rem;
+  }
+  .story-theatre-host {
+    padding: 8px 14px 10px;
+  }
+  .st-card {
+    padding: 10px 14px;
+    gap: 12px;
+  }
+  .st-portrait-frame {
+    width: 76px;
+    height: 76px;
+  }
+  .st-title {
+    font-size: 0.96rem;
+  }
+  .st-line {
+    font-size: 0.8rem;
+    line-height: 1.38;
+  }
+  .triage-tray {
+    padding: 7px 11px;
+    gap: 5px;
+  }
+  .triage-opt {
+    padding: 5px 8px;
+  }
+  .triage-opt-body b {
+    font-size: 0.72rem;
+  }
+  .triage-opt-body span {
+    font-size: 0.58rem;
+  }
+  .sim-modal-host {
+    padding: 8px 14px;
+  }
+  .sim-modal {
+    max-height: 94dvh;
+    padding: 12px 16px;
+    gap: 8px;
+  }
+  .sim-modal-sticky-head {
+    top: -12px;
+    margin: -12px -16px 0;
+    padding: 9px 16px 7px;
+  }
+  .sim-modal h2 {
+    font-size: 1.08rem;
+  }
+  .sim-row {
+    padding: 6px 10px;
+    font-size: 0.8rem;
+  }
+  .sim-choice {
+    padding: 8px 11px;
+  }
+  .pace-card {
+    padding: 8px 11px;
+    gap: 5px;
+  }
+  .mas-carton,
+  .mas-ledger {
+    padding: 9px;
+    gap: 5px;
+  }
+  .mas-scratch-box {
+    height: 58px;
+  }
+  .bc-keys-hint {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .bc-keys-hint {
+    display: none;
   }
 }

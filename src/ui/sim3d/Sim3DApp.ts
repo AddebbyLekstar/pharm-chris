@@ -148,6 +148,12 @@ const compact = (n: number): string => {
   return money(n);
 };
 
+const ICON_MAGNIFIER = `<svg class="bc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>`;
+const ICON_CAM = `<svg class="bc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="1.5" y="4" width="9" height="8" rx="1.6"/><path d="M10.5 6.8 14.5 4.8v6.4l-4-2Z"/></svg>`;
+const ICON_ZOOM = `<svg class="bc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M7 5v4M5 7h4M10.5 10.5 14 14"/></svg>`;
+const ICON_AUDIO_ON = `<svg class="bc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.6l3.4-3v9.6l-3.4-3H2.5Z"/><path d="M11 5.6a3.4 3.4 0 0 1 0 4.8M12.9 3.8a6 6 0 0 1 0 8.4"/></svg>`;
+const ICON_AUDIO_OFF = `<svg class="bc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.6l3.4-3v9.6l-3.4-3H2.5Z"/><path d="M11 6l3.5 4M14.5 6 11 10"/></svg>`;
+
 export function formatLagosClock(
   progress: number,
   opensAt = 9,
@@ -201,6 +207,8 @@ export class Sim3DApp {
 
   private currentPrompt: TriagePrompt | null = null;
   private renderedPromptKey = '';
+  private renderedPromptCustomerId = '';
+  private triageSwapGuardSec = 0;
 
   private activeStoryVisitor: StoryVisitorSpec | null = null;
   private activeStorySpeaker: StorySpeaker | null = null;
@@ -345,21 +353,21 @@ export class Sim3DApp {
           <div class="bc-status-pills">
             <div class="bc-pill" id="bc-clock">9:00 AM · MORNING</div>
             <button type="button" class="bc-pill bc-pill--btn" id="bc-sade-role" title="Click to assign Sade’s shift duty (Counter / Restock / Calm Queue)">SADE: COUNTER</button>
-            <div class="bc-pill" id="bc-fuel" style="display:none">⛽ 80%</div>
+            <div class="bc-pill" id="bc-fuel" style="display:none">FUEL 80%</div>
             <button type="button" class="bc-pill bc-pill--btn bc-pill--close" id="bc-close-day" style="display:none" title="Close the shutter and reconcile today’s ledger">CLOSE SHUTTER</button>
-            <div class="bc-pill bc-pill--streak" id="bc-streak" style="display:none">🔥 STREAK ×2</div>
-            <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">⚡ RUSH · +15%</div>
-            <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">❄️ 4.0°C</div>
+            <div class="bc-pill bc-pill--streak" id="bc-streak" style="display:none">STREAK ×2</div>
+            <div class="bc-pill bc-pill--rush" id="bc-rush" style="display:none">RUSH · +15%</div>
+            <div class="bc-pill bc-pill--fridge" id="bc-fridge" style="display:none">FRIDGE 4.0°C</div>
           </div>
         </div>
 
         <div class="bc-controls">
-          <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">⚡ GEN (G)</button>
-          <button type="button" class="bc-btn" id="bc-mas" title="NAFDAC MAS Scratch Check (V)">🔍 MAS</button>
+          <button type="button" class="bc-btn bc-btn--danger" id="bc-nepa" style="display:none">GEN (G)</button>
+          <button type="button" class="bc-btn" id="bc-mas" title="NAFDAC MAS Scratch Check (V)">${ICON_MAGNIFIER}<span>MAS</span></button>
           <button type="button" class="bc-btn" id="bc-casebook" title="Casebook & Ledger (J)">CASEBOOK</button>
           <button type="button" class="bc-btn bc-btn--accent" id="bc-invest" title="Store Investment & Policy (I)">INVEST</button>
-          <button type="button" class="bc-btn bc-btn--icon" id="bc-cam" title="Toggle Camera View (C)">🎥</button>
-          <button type="button" class="bc-btn bc-btn--icon" id="bc-music" title="Toggle Music & SFX (M)">♪</button>
+          <button type="button" class="bc-btn bc-btn--icon" id="bc-cam" title="Toggle Camera View (C)" aria-label="Toggle Camera View">${ICON_CAM}</button>
+          <button type="button" class="bc-btn bc-btn--icon" id="bc-music" title="Toggle Music & SFX (M)" aria-label="Toggle Music and SFX">${ICON_AUDIO_ON}</button>
         </div>
       </div>
 
@@ -531,16 +539,26 @@ export class Sim3DApp {
     saveRun(this.run);
     saveSocialState(this.social);
     soundFx.playChimeSuccess?.();
-    this.spawnRoomPop(`⛽ REFUELED (${Math.round(this.social.generatorFuel)}%) −₦4,000`, 0.88, 0.50, '#fbbf24');
+    this.spawnRoomPop(`FUEL REFILLED (${Math.round(this.social.generatorFuel)}%) −₦4,000`, 0.88, 0.50, '#fbbf24');
     this.paintHud();
     if (this.shiftPhase === 'prep') this.paintMorningPrepDock();
   }
 
   private finishShiftNow(): void {
     if (this.shiftPhase !== 'live' || this.run.ended) return;
+    this.shiftPhase = 'prep';
+    this.autoTask = null;
     this.clearTriageDock();
     this.dayElapsedSec = 0;
     const report = this.run.endDay();
+    // Drain endDay()'s queued events so stale `day_ended` never re-fires on the next morning's first tick!
+    const drained = this.run.drainEvents();
+    for (const ev of drained) {
+      if (ev.type === 'credit_repaid') {
+        soundFx.playSmsChime?.();
+        this.spawnRoomPop(`CREDIT REPAID! +${money(ev.amount)} (${ev.customerName})`, 0.48, 0.30, '#38bdf8');
+      }
+    }
     saveRun(this.run);
     saveSocialState(this.social);
     this.openDayReport(report);
@@ -650,8 +668,10 @@ export class Sim3DApp {
     this.shiftPhase = 'prep';
     this.dayElapsedSec = 0;
     this.masChecksToday = 0;
-    // Clear any leftover evening walk-ins from yesterday so the morning shutter opens on a fresh floor
+    this.autoTask = null;
+    // Clear any leftover evening walk-ins (and stage sprites) from yesterday so the morning shutter opens on a fresh floor
     (this.run.state as { queue: unknown[] }).queue = [];
+    this.stage.clearCustomers();
     this.clearTriageDock();
     this.paintMorningPrepDock();
     this.paintHud();
@@ -692,7 +712,7 @@ export class Sim3DApp {
         <div class="prep-ribbon-info">
           <div class="prep-ribbon-meta">
             <span class="triage-badge triage-badge--haggle">MORNING PREP · DAY ${r.day}/${RUN_CONFIG.seasonLength}</span>
-            <span class="prep-weather-inline">${b.weather === 'rainy' ? '🌧 RAIN' : b.weather === 'humid' ? '🌤 HUMID' : '☀ SUNNY'} · <b class="${b.nepaRisk === 'high' ? 'prep-risk--high' : ''}">NEPA ${b.nepaRisk.toUpperCase()}</b></span>
+            <span class="prep-weather-inline">${b.weather === 'rainy' ? 'RAIN' : b.weather === 'humid' ? 'HUMID' : 'SUNNY'} · <b class="${b.nepaRisk === 'high' ? 'prep-risk--high' : ''}">NEPA ${b.nepaRisk.toUpperCase()}</b></span>
           </div>
           <div class="prep-title">${b.headline}</div>
           <div class="prep-sub">${b.streetNote}</div>
@@ -703,7 +723,7 @@ export class Sim3DApp {
             <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-stance" title="Click to cycle Counter Pricing">PRICE: ${PRICE_STANCE[r.priceStance].label}</button>
             <button type="button" class="prep-pill prep-pill--on" id="prep-cycle-hours" title="Click to cycle Trading Hours">HOURS: ${r.tradingHours.toUpperCase()}</button>
             <button type="button" class="prep-pill ${r.supplierMode === 'dele_fast' ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-cycle-sup" title="Click to switch Supplier">STOCK: ${r.supplierMode === 'dele_fast' ? 'DELE −35%' : 'VERIFIED'}</button>
-            <button type="button" class="prep-pill ${this.social.generatorFuel < 40 ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-refuel" title="Refuel outdoor generator (+50% for ₦4,000)">⛽ ${Math.round(this.social.generatorFuel)}%${this.social.generatorFuel < 95 ? ' +FUEL' : ''}</button>
+            <button type="button" class="prep-pill ${this.social.generatorFuel < 40 ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-refuel" title="Refuel outdoor generator (+50% for ₦4,000)">FUEL ${Math.round(this.social.generatorFuel)}%${this.social.generatorFuel < 95 ? ' +TOP UP' : ''}</button>
           </div>
           <div class="prep-action-row">
             <button type="button" class="bc-btn" id="prep-restock">Restock (R)</button>
@@ -825,7 +845,7 @@ export class Sim3DApp {
   }
 
   private tryTriageKey(key: '1' | '2' | '3' | '4'): boolean {
-    if (!this.currentPrompt) return false;
+    if (!this.currentPrompt || this.triageSwapGuardSec > 0) return false;
     const front = this.run.queue[0];
     if (!front || front.id !== this.currentPrompt.customerId) {
       this.clearTriageDock();
@@ -843,6 +863,7 @@ export class Sim3DApp {
     minUnits: number,
     opt?: TriageOption
   ): void {
+    if (this.triageSwapGuardSec > 0) return;
     const front = this.run.queue[0];
     if (!front || front.id !== expectedCustomerId) {
       this.clearTriageDock();
@@ -902,7 +923,7 @@ export class Sim3DApp {
       recordRegularInteraction(this.social, front.name, 'harmed');
       this.streak = 0;
       soundFx.playBuzz?.();
-      this.spawnRoomPop(`⚠ TRANSFER REVERSED! UNVERIFIED POS BOUNCED!`, 0.48, 0.36, '#f87171');
+      this.spawnRoomPop(`TRANSFER REVERSED! UNVERIFIED POS BOUNCED!`, 0.48, 0.36, '#f87171');
       this.clearTriageDock();
       this.actionCooldown = 0.22;
       saveRun(this.run);
@@ -986,7 +1007,7 @@ export class Sim3DApp {
           : '#34d399';
       this.stage.spawnBurst(0.46, 0.36, burstColor, this.streak >= 3 || isCorrectDiagnosis ? 18 : 12);
       this.stage.spawnCounterSlide(burstColor);
-      const streakTag = this.streak >= 2 ? ` · 🔥×${this.streak}` : '';
+      const streakTag = this.streak >= 2 ? ` · STREAK ×${this.streak}` : '';
       const noteText =
         isCorrectDiagnosis && isCounsel
           ? 'SAFE COUNSEL! +4 TRUST'
@@ -1017,6 +1038,7 @@ export class Sim3DApp {
 
   private clearTriageDock(): void {
     this.renderedPromptKey = '';
+    this.renderedPromptCustomerId = '';
     this.currentPrompt = null;
     this.triageHost.innerHTML = '';
     this.triageHost.classList.remove('open');
@@ -1053,7 +1075,7 @@ export class Sim3DApp {
     this.camMode = this.camMode === 'diorama' ? 'closeup' : 'diorama';
     const btn = this.hudEl.querySelector('#bc-cam');
     if (btn) {
-      btn.textContent = this.camMode === 'diorama' ? '🎥' : '🔎';
+      btn.innerHTML = this.camMode === 'diorama' ? ICON_CAM : ICON_ZOOM;
       btn.setAttribute('title', this.camMode === 'diorama' ? 'Camera: Diorama (C)' : 'Camera: Close-Up (C)');
     }
   }
@@ -1063,7 +1085,7 @@ export class Sim3DApp {
     soundFx.isMuted = muted;
     const btn = this.hudEl.querySelector('#bc-music');
     if (btn) {
-      btn.textContent = muted ? '🔇' : '♪';
+      btn.innerHTML = muted ? ICON_AUDIO_OFF : ICON_AUDIO_ON;
       btn.setAttribute('title', muted ? 'Audio Muted (M)' : 'Audio On (M)');
     }
   }
@@ -1074,7 +1096,7 @@ export class Sim3DApp {
         this.refuelGenerator();
       } else {
         soundFx.playBuzz?.();
-        this.spawnRoomPop('⛽ GENERATOR DRY! NEED ₦4,000 PETROL!', 0.88, 0.48, '#f87171');
+        this.spawnRoomPop('GENERATOR DRY! NEED ₦4,000 PETROL!', 0.88, 0.48, '#f87171');
         return;
       }
     }
@@ -1095,6 +1117,7 @@ export class Sim3DApp {
       this.theatreHost.classList.contains('open') || this.titleHost.classList.contains('open');
     if (!this.paused && !overlayOpen) {
       this.actionCooldown = Math.max(0, this.actionCooldown - dt);
+      this.triageSwapGuardSec = Math.max(0, this.triageSwapGuardSec - dt);
       if (this.shiftPhase === 'live') {
         this.dayElapsedSec = Math.min(RUN_CONFIG.shiftSeconds, this.dayElapsedSec + dt);
       }
@@ -1136,8 +1159,28 @@ export class Sim3DApp {
 
       // 2. Advance simulation economy ONLY once the shutter is lifted!
       if (this.shiftPhase === 'live') {
+        // Give patients fair reading time while walking to the counter or presenting a clinical consult / Day 1 prompt
+        const preFront = this.run.queue[0];
+        const preAtCounter = preFront ? this.stage.isFrontCustomerAtCounter(preFront.id) : false;
+        const readingClinical =
+          this.currentPrompt &&
+          preFront &&
+          this.currentPrompt.customerId === preFront.id &&
+          (this.currentPrompt.scenario === 'symptom_consult' ||
+            this.currentPrompt.scenario === 'counsel_check' ||
+            this.currentPrompt.scenario === 'rx_dilemma' ||
+            this.run.day === 1);
+
         const events = this.run.tick(dt);
+        if (preFront && this.run.queue[0]?.id === preFront.id) {
+          if (!preAtCounter) {
+            preFront.patience = Math.min(preFront.patienceMax, preFront.patience + dt);
+          } else if (readingClinical) {
+            preFront.patience = Math.min(preFront.patienceMax, preFront.patience + dt * 0.65);
+          }
+        }
         let queueMutated = false;
+        let dayClosedThisTick = false;
         for (const ev of events) {
           if (ev.type === 'customer_spawned') {
             soundFx.playDoorChime?.();
@@ -1158,21 +1201,25 @@ export class Sim3DApp {
             this.spawnRoomPop(`CREDIT REPAID! +${money(ev.amount)} (${ev.customerName})`, 0.48, 0.30, '#38bdf8');
           } else if (ev.type === 'rush_window') {
             soundFx.playActSting?.();
-            this.spawnRoomPop('⚡ LAGOS RUSH HOUR! +15% PAYOUT', 0.48, 0.25, '#fbbf24');
+            this.spawnRoomPop('LAGOS RUSH HOUR! +15% PAYOUT', 0.48, 0.25, '#fbbf24');
           } else if (ev.type === 'cold_chain_spoiled') {
             soundFx.playBuzz?.();
-            this.spawnRoomPop(`❄️ COLD-CHAIN SPOILED (−${ev.lost})!`, 0.22, 0.42, '#f87171');
+            this.spawnRoomPop(`COLD-CHAIN SPOILED (−${ev.lost})!`, 0.22, 0.42, '#f87171');
           } else if (ev.type === 'day_ended') {
+            dayClosedThisTick = true;
             this.dayElapsedSec = 0;
+            this.shiftPhase = 'prep';
+            this.autoTask = null;
+            this.clearTriageDock();
             saveRun(this.run);
             this.openDayReport(ev.report);
             queueMutated = true;
           } else if (ev.type === 'nepa_out') {
             soundFx.playShutter?.();
-            this.spawnRoomPop('⚡ NEPA OUT! START GENERATOR (G)', 0.52, 0.34, '#ef4444');
+            this.spawnRoomPop('NEPA OUT! START GENERATOR (G)', 0.52, 0.34, '#ef4444');
           }
         }
-        if (queueMutated) {
+        if (queueMutated && !dayClosedThisTick) {
           this.paintTriageDock();
           this.paintShelfRack();
         }
@@ -1181,7 +1228,7 @@ export class Sim3DApp {
         if (this.run.nepaOut && this.run.generatorOn) {
           this.social.generatorFuel = Math.max(0, this.social.generatorFuel - dt * 4.5);
           if (this.social.generatorFuel <= 0) {
-            this.spawnRoomPop('⛽ GENERATOR SPUTTERED DRY! REFUEL (G)!', 0.84, 0.46, '#ef4444');
+            this.spawnRoomPop('GENERATOR SPUTTERED DRY! REFUEL (G)!', 0.84, 0.46, '#ef4444');
             // Let fridge resume warming until player refuels & pulls again
             (this.run.state as { generatorOn: boolean }).generatorOn = false;
           }
@@ -1489,12 +1536,14 @@ export class Sim3DApp {
 
   private spawnRoomPop(text: string, gx: number, gy: number, color: string): void {
     const pt = this.stage.roomToScreen(gx, gy, 0.20);
+    const activeCount = this.popLayer.children.length;
+    const staggerY = (activeCount % 3) * 28;
     const el = document.createElement('div');
     el.className = 'pop-tag';
     el.textContent = text;
     el.style.color = color;
     el.style.left = `${pt.x}px`;
-    el.style.top = `${pt.y}px`;
+    el.style.top = `${Math.max(92, pt.y - staggerY)}px`;
     this.popLayer.appendChild(el);
     window.setTimeout(() => el.remove(), 1450);
   }
@@ -1530,7 +1579,7 @@ export class Sim3DApp {
       const showFuel = r.nepaOut || this.social.generatorFuel < 45;
       fuelEl.style.display = showFuel ? 'inline-flex' : 'none';
       if (showFuel) {
-        fuelEl.textContent = `⛽ ${Math.round(this.social.generatorFuel)}%`;
+        fuelEl.textContent = `FUEL ${Math.round(this.social.generatorFuel)}%`;
         fuelEl.classList.toggle('bc-pill--danger', this.social.generatorFuel < 20);
       }
     }
@@ -1553,7 +1602,7 @@ export class Sim3DApp {
     const streakEl = this.hudEl.querySelector('#bc-streak') as HTMLElement | null;
     if (streakEl) {
       streakEl.style.display = this.streak >= 2 ? 'inline-flex' : 'none';
-      if (this.streak >= 2) streakEl.textContent = `🔥 STREAK ×${this.streak}`;
+      if (this.streak >= 2) streakEl.textContent = `STREAK ×${this.streak}`;
     }
 
     const rushEl = this.hudEl.querySelector('#bc-rush') as HTMLElement | null;
@@ -1567,7 +1616,7 @@ export class Sim3DApp {
       const showFridge = r.nepaOut || r.fridgeTemp > 4.6;
       fridgeEl.style.display = showFridge ? 'inline-flex' : 'none';
       if (showFridge) {
-        fridgeEl.textContent = `❄️ FRIDGE ${r.fridgeTemp.toFixed(1)}°C${r.nepaOut && !r.generatorOn ? ' ↑' : ''}`;
+        fridgeEl.textContent = `FRIDGE ${r.fridgeTemp.toFixed(1)}°C${r.nepaOut && !r.generatorOn ? ' ↑' : ''}`;
         fridgeEl.classList.toggle('bc-pill--danger', r.fridgeTemp >= 6.5);
       }
     }
@@ -1584,7 +1633,7 @@ export class Sim3DApp {
     } else if (this.shiftPhase === 'prep') {
       obj = 'Morning Prep: top up shelves (R), set pricing/hours, then LIFT SHUTTER (Space)!';
     } else if (r.nepaOut && !r.generatorOn) {
-      obj = '⚡ NEPA blackout! Click the orange generator or press G before fridge spoils!';
+      obj = 'NEPA blackout! Click the orange generator or press G before fridge spoils!';
     } else if (this.autoTask?.kind === 'restock') {
       obj = `Smart-restocking ${this.autoTask.category?.toUpperCase()} shelf...`;
     } else if (front && (r.shelfLevels[front.category] ?? 0) === 0) {
@@ -1660,7 +1709,11 @@ export class Sim3DApp {
     const key = `${front.id}:${stockState}:${this.run.revenueMultiplier.toFixed(2)}`;
 
     if (this.renderedPromptKey !== key) {
+      if (this.renderedPromptCustomerId !== '' && this.renderedPromptCustomerId !== front.id) {
+        this.triageSwapGuardSec = 0.35;
+      }
       this.renderedPromptKey = key;
+      this.renderedPromptCustomerId = front.id;
       const regProfile = this.social.regulars[front.name];
       const loyalty = regularLoyaltyBadge(regProfile);
       const prompt = buildTriagePrompt(front, this.run.revenueMultiplier, {
@@ -1692,7 +1745,7 @@ export class Sim3DApp {
             prompt.rxSlip
               ? `<div class="rx-slip rx-slip--inline">
                    <span class="rx-slip-flag">${prompt.rxSlip.dateLabel}</span>
-                   <span><b>${prompt.rxSlip.doctor}</b> (${prompt.rxSlip.clinic}) — ⚠ ${prompt.rxSlip.issue}</span>
+                   <span><b>${prompt.rxSlip.doctor}</b> (${prompt.rxSlip.clinic}) — ${prompt.rxSlip.issue}</span>
                  </div>`
               : ''
           }
@@ -2082,7 +2135,7 @@ export class Sim3DApp {
     const creditEntries = this.run.state.creditBook ?? [];
     const bulletin = this.run.morningBulletin;
     this.openModal(`
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div class="sim-modal-sticky-head">
         <div class="sim-modal-kicker">${ACT_TITLES[this.run.act]} · DAY ${this.run.day}/${RUN_CONFIG.seasonLength}</div>
         <div style="display:flex;gap:8px">
           <button type="button" class="bc-btn" id="m-reset">New Season</button>
@@ -2111,7 +2164,7 @@ export class Sim3DApp {
       ${
         this.run.clues >= 3 && !this.run.agencyRaidCompleted && this.run.day >= 24
           ? `<button type="button" class="sim-choice raid-trigger-btn" id="m-launch-raid">
-               <b>⚡ LAUNCH INSPECTOR DANJUMA’S APAPA RAID!</b>
+               <b>LAUNCH INSPECTOR DANJUMA’S APAPA RAID!</b>
                <span>3+ Clues Verified · Clears ₦650,000 Debt + 12 Trust & Dismantles Price War</span>
              </button>`
           : ''
@@ -2189,7 +2242,7 @@ export class Sim3DApp {
     }
 
     this.openModal(`
-      <div style="display:flex;justify-content:space-between;align-items:center">
+      <div class="sim-modal-sticky-head">
         <div class="sim-modal-kicker">STORE INVESTMENT & POLICY · CASH ${money(r.cash)}</div>
         <button type="button" class="bc-btn" id="m-close">Close</button>
       </div>
@@ -2307,6 +2360,9 @@ export class Sim3DApp {
   }
 
   private openDayReport(report: DayReport): void {
+    this.shiftPhase = 'prep';
+    this.autoTask = null;
+    this.clearTriageDock();
     const pace = computeDebtPace({
       day: report.day,
       seasonLength: RUN_CONFIG.seasonLength,
