@@ -54,12 +54,12 @@ async function auditLayout(page, tag, issues) {
     const clippedButtons = [];
     const wrappedPriceButtons = [];
     for (const b of visibleButtons) {
-      const inModal = Boolean(b.closest('.sim-modal'));
+      const inScrollContainer = Boolean(b.closest('.sim-modal, .triage-tray, .prep-ribbon, .st-card, .bc-dock-zone, .bc-status-pills'));
       const r = b.getBoundingClientRect();
-      if (r.left < -1 || r.right > iw + 1) {
+      if (!inScrollContainer && (r.left < -1 || r.right > iw + 1)) {
         clippedButtons.push({ text: b.textContent?.trim().slice(0, 40), axis: 'x', left: Math.round(r.left), right: Math.round(r.right), iw });
       }
-      if (!inModal && (r.top < -1 || r.bottom > ih + 1)) {
+      if (!inScrollContainer && (r.top < -1 || r.bottom > ih + 1)) {
         clippedButtons.push({ text: b.textContent?.trim().slice(0, 40), axis: 'y', top: Math.round(r.top), bottom: Math.round(r.bottom), ih });
       }
       // Check if +₦ broke onto next line inside triage option tag
@@ -515,10 +515,34 @@ async function main() {
     );
     results.push(
       await runProfile(browser, {
-        name: 'Mobile Landscape',
+        name: 'Mobile Landscape Full',
         prefix: 'ml',
         contextOptions: {
           viewport: { width: 844, height: 390 },
+          isMobile: true,
+          hasTouch: true,
+          deviceScaleFactor: 2,
+        },
+      })
+    );
+    results.push(
+      await runProfile(browser, {
+        name: 'Mobile Landscape Browser-Chrome',
+        prefix: 'ml320',
+        contextOptions: {
+          viewport: { width: 740, height: 320 },
+          isMobile: true,
+          hasTouch: true,
+          deviceScaleFactor: 2,
+        },
+      })
+    );
+    results.push(
+      await runProfile(browser, {
+        name: 'Mobile Portrait Browser-Chrome',
+        prefix: 'mp',
+        contextOptions: {
+          viewport: { width: 390, height: 664 },
           isMobile: true,
           hasTouch: true,
           deviceScaleFactor: 2,

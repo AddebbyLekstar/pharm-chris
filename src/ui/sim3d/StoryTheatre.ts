@@ -263,7 +263,7 @@ export function mountStoryTheatre(
                       .join('')}
                   </div>`
                 : `<div class="st-next-row">
-                    <button type="button" class="bc-btn bc-btn--accent" id="st-next">Continue (Space) →</button>
+                    <button type="button" class="bc-btn bc-btn--accent" id="st-next">Continue<span class="kb-hint"> (Space)</span> →</button>
                     <button type="button" class="bc-btn" id="st-skip">Skip to Decision</button>
                   </div>`
             }

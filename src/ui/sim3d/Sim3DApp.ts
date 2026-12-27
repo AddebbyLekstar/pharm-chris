@@ -23,7 +23,7 @@ import { ORIGINAL_DEBT, RENEGOTIATE_THRESHOLD } from '../../sim/endgame';
 import { soundFx } from '../../audio/sfx';
 import { lagosMusic } from '../../audio/music';
 import { EndgameReport } from '../../sim/types';
-import { IllustratedStage, ROOM_ZONES } from './IllustratedStage';
+import { IllustratedStage, ROOM_ZONES, StageViewportInsets } from './IllustratedStage';
 import { buildTriagePrompt, TriageOption, TriagePrompt } from './TriageDirector';
 import { buildMasCarton, mountMasInspector } from './MasInspector';
 import {
@@ -381,6 +381,10 @@ export class Sim3DApp {
         <div class="bc-bottom" id="bc-bottom">
           <div class="bc-keys-hint">1-4 SERVE · R RESTOCK · V MAS · G GEN</div>
           <div class="bc-objective"><span class="bc-dot"></span><span id="bc-obj-text">Welcome to Bode Thomas — greet your first patient!</span></div>
+          <div class="bc-mobile-quick" id="bc-mobile-quick">
+            <button type="button" class="bc-btn bc-btn--accent" id="mob-restock">Restock Shelf</button>
+            <button type="button" class="bc-btn" id="mob-sade">Switch Sade Duty</button>
+          </div>
           <div class="bc-keys-hint" id="bc-queue-hint">QUEUE: 0</div>
         </div>
       </div>
@@ -447,11 +451,15 @@ export class Sim3DApp {
     const onPageHide = () => saveRun(this.run);
 
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('pagehide', onPageHide);
     this.cleanupListeners.push(
       () => window.removeEventListener('resize', onResize),
+      () => window.removeEventListener('orientationchange', onResize),
+      () => window.visualViewport?.removeEventListener('resize', onResize),
       () => window.removeEventListener('keydown', onKeyDown),
       () => window.removeEventListener('keyup', onKeyUp),
       () => window.removeEventListener('pagehide', onPageHide)
@@ -506,6 +514,15 @@ export class Sim3DApp {
     this.hudEl.querySelector('#bc-casebook')?.addEventListener('click', () => this.openCasebook());
     this.hudEl.querySelector('#bc-invest')?.addEventListener('click', () => this.openInvestment());
     this.hudEl.querySelector('#bc-nepa')?.addEventListener('click', () => this.dispatchGeneratorRun(true));
+    this.hudEl.querySelector('#mob-restock')?.addEventListener('click', () => {
+      this.unlockAudio();
+      const front = this.run.queue[0];
+      this.startSmartRestock(front && this.isCategoryLicensed(front.category) ? front.category : this.lowestStockCategory());
+    });
+    this.hudEl.querySelector('#mob-sade')?.addEventListener('click', () => {
+      this.unlockAudio();
+      this.cycleSadeRole();
+    });
   }
 
   private cycleSadeRole(): void {
@@ -726,8 +743,8 @@ export class Sim3DApp {
             <button type="button" class="prep-pill ${this.social.generatorFuel < 40 ? 'prep-pill--warn' : 'prep-pill--on'}" id="prep-refuel" title="Refuel outdoor generator (+50% for ₦4,000)">FUEL ${Math.round(this.social.generatorFuel)}%${this.social.generatorFuel < 95 ? ' +TOP UP' : ''}</button>
           </div>
           <div class="prep-action-row">
-            <button type="button" class="bc-btn" id="prep-restock">Restock (R)</button>
-            <button type="button" class="bc-btn bc-btn--accent prep-open-btn" id="prep-open">LIFT SHUTTER & OPEN (Space)</button>
+            <button type="button" class="bc-btn" id="prep-restock">Restock<span class="kb-hint"> (R)</span></button>
+            <button type="button" class="bc-btn bc-btn--accent prep-open-btn" id="prep-open">LIFT SHUTTER & OPEN<span class="kb-hint"> (Space)</span></button>
           </div>
         </div>
       </div>
@@ -1308,6 +1325,7 @@ export class Sim3DApp {
       playerCarriedCount: this.carriedCount,
       playerSprinting: this.isSprinting,
       camZoomMode: this.camMode,
+      viewportInsets: this.computeViewportInsets(),
       shutterClosed: this.shiftPhase !== 'live',
       rivalOpen: this.run.rivalOpen,
       shelfRatios,
@@ -1323,6 +1341,58 @@ export class Sim3DApp {
       this.paintShelfRack();
       this.paintTriageDock();
     }
+  }
+
+  private computeViewportInsets(): StageViewportInsets {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const isPortrait = vw <= 640 && vh > vw;
+    const isShortLandscape = vh <= 500 && vw > vh;
+    if (!isPortrait && !isShortLandscape) {
+      return { top: 0, right: 0, bottom: 0, left: 0 };
+    }
+
+    const topEl = this.hudEl.querySelector('.bc-top') as HTMLElement | null;
+    const top = topEl ? Math.max(0, Math.ceil(topEl.getBoundingClientRect().bottom)) : isPortrait ? 78 : 40;
+
+    if (isPortrait) {
+      // Reserve the lower thumb console deck cleanly so the upper stage never overlaps cards or shelf pills
+      const dockEl = this.hudEl.querySelector('.bc-dock-zone') as HTMLElement | null;
+      const rackEl = this.rackHost;
+      const theatreCard = this.theatreHost.classList.contains('open')
+        ? (this.theatreHost.querySelector('.st-card') as HTMLElement | null)
+        : null;
+      let bottomTop = vh;
+      if (dockEl) bottomTop = Math.min(bottomTop, dockEl.getBoundingClientRect().top);
+      if (rackEl && rackEl.getBoundingClientRect().height > 0) {
+        bottomTop = Math.min(bottomTop, rackEl.getBoundingClientRect().top);
+      }
+      if (theatreCard && theatreCard.getBoundingClientRect().height > 0) {
+        bottomTop = Math.min(bottomTop, theatreCard.getBoundingClientRect().top);
+      }
+      const bottom = Math.max(0, Math.min(Math.round(vh * 0.62), Math.ceil(vh - bottomTop)));
+      return { top, right: 0, bottom, left: 0 };
+    }
+
+    // Mobile Landscape: frame the diorama cleanly inside the left-center window beside any open right-thumb panel
+    let right = 0;
+    const sidePanel =
+      (this.theatreHost.classList.contains('open')
+        ? (this.theatreHost.querySelector('.st-card') as HTMLElement | null)
+        : null) ??
+      (this.triageHost.classList.contains('open')
+        ? (this.triageHost.querySelector('.triage-tray') as HTMLElement | null)
+        : null) ??
+      (this.prepHost.classList.contains('open')
+        ? (this.prepHost.querySelector('.prep-ribbon') as HTMLElement | null)
+        : null);
+    if (sidePanel) {
+      const r = sidePanel.getBoundingClientRect();
+      if (r.width > 0 && r.left > vw * 0.45) {
+        right = Math.max(0, Math.min(Math.round(vw * 0.48), Math.ceil(vw - r.left)));
+      }
+    }
+    return { top, right, bottom: 0, left: 0 };
   }
 
   private tickSadeDuty(dt: number): void {
@@ -1639,11 +1709,11 @@ export class Sim3DApp {
     } else if (front && (r.shelfLevels[front.category] ?? 0) === 0) {
       obj = `${front.name} needs ${front.category.replace('_', ' ')} — press R or click bay to auto-restock!`;
     } else if (front && this.stage.isFrontCustomerAtCounter(front.id)) {
-      obj = `Consult ${front.name} at the counter — choose [1]–[4] or click an action`;
+      obj = `Consult ${front.name} at the counter`;
     } else if (front) {
       obj = `${front.name} is walking in through the gate...`;
     } else {
-      obj = 'Click any shelf bay (left) or press R to stock up before the next wave';
+      obj = 'Restock a shelf bay before the next patient arrives';
     }
     set('#bc-obj-text', obj);
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeRoomPath,
+  computeStageDrawRect,
   isBlockedFloor,
   ROOM_BOUNDS,
   ROOM_ZONES,
@@ -73,5 +74,45 @@ describe('IllustratedStage floor geometry and pathfinding', () => {
     const path = computeRoomPath(0.35, 0.36, 0.47, 0.35); // clicked middle of solid counter
     const end = path[path.length - 1];
     expect(isBlockedFloor(end.gx, end.gy)).toBe(false);
+  });
+
+  it('frames the 16:9 diorama inside the unobstructed stage window on portrait and mobile landscape', () => {
+    const aspect = 1344 / 756;
+
+    // Mobile Portrait (390x664 with 78px top HUD and 290px bottom console deck -> 296px stage window)
+    const portrait = computeStageDrawRect(390, 664, aspect, 1.0, 0.5, 0.52, {
+      top: 78,
+      right: 0,
+      bottom: 290,
+      left: 0,
+    });
+    // Shows >=78% of the full room width (never cropped to a 26% vertical sliver!)
+    expect(390 / portrait.w).toBeGreaterThanOrEqual(0.75);
+    // Stage sits strictly inside/aligned with the upper stage window (above the bottom console deck)
+    expect(portrait.y).toBeGreaterThanOrEqual(78 - 2);
+    expect(portrait.y + portrait.h).toBeLessThanOrEqual(664 - 290 + 2);
+
+    // Mobile Landscape (844x390 with 38px top bar and 300px right-thumb side panel)
+    const landscape = computeStageDrawRect(844, 390, aspect, 1.0, 0.5, 0.52, {
+      top: 38,
+      right: 300,
+      bottom: 0,
+      left: 0,
+    });
+    // Full height fits cleanly below the 38px top bar and covers the left 544px stage window
+    expect(landscape.h).toBeCloseTo(352, 0);
+    expect(landscape.y).toBeCloseTo(38, 0);
+    expect(544 / landscape.w).toBeGreaterThanOrEqual(0.84);
+
+    // Compact Browser-Chrome Mobile Landscape (740x320 with 36px top bar and 270px side panel)
+    const tightLandscape = computeStageDrawRect(740, 320, aspect, 1.0, 0.5, 0.52, {
+      top: 36,
+      right: 270,
+      bottom: 0,
+      left: 0,
+    });
+    expect(tightLandscape.h).toBeCloseTo(284, 0);
+    expect(tightLandscape.y).toBeCloseTo(36, 0);
+    expect(470 / tightLandscape.w).toBeGreaterThanOrEqual(0.90);
   });
 });

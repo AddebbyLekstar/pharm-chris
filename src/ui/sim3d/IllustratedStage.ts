@@ -290,6 +290,104 @@ interface CounterSlideFx {
   color: string;
 }
 
+export interface StageViewportInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface StageDrawRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Pure framing solver that positions the 16:9 Lagos pharmacy diorama inside the
+ * unobstructed viewport window left open by HUD bars / mobile decks / side panels.
+ * - Desktop: full-bleed cover across the whole canvas.
+ * - Mobile Portrait (narrow, tall): frames the diorama cleanly inside the open upper
+ *   stage window so >=75% of the room width stays visible (never cropped to a 26% slit).
+ * - Mobile Landscape (short, wide): frames the diorama squarely inside the unobstructed
+ *   left-center stage window beside any open right-thumb side panel.
+ */
+export function computeStageDrawRect(
+  cw: number,
+  ch: number,
+  aspect: number,
+  zoom: number,
+  panU: number,
+  panV: number,
+  insets?: StageViewportInsets
+): StageDrawRect {
+  const safeLeft = Math.max(0, insets?.left ?? 0);
+  const safeTop = Math.max(0, insets?.top ?? 0);
+  const safeRight = Math.max(0, insets?.right ?? 0);
+  const safeBottom = Math.max(0, insets?.bottom ?? 0);
+
+  const availW = Math.max(160, cw - safeLeft - safeRight);
+  const availH = Math.max(140, ch - safeTop - safeBottom);
+  const isPortrait = cw <= 640 && ch > cw;
+  const isShortLandscape = ch <= 500 && cw > ch;
+
+  let baseW = availW;
+  let baseH = availW / aspect;
+
+  if (isPortrait) {
+    // Fit the portrait stage window while guaranteeing at least ~78% of full room width stays visible!
+    if (baseH < availH) {
+      const coverW = availH * aspect;
+      const maxPortraitW = availW * 1.28;
+      if (coverW <= maxPortraitW) {
+        baseH = availH;
+        baseW = coverW;
+      } else {
+        baseW = maxPortraitW;
+        baseH = baseW / aspect;
+      }
+    }
+  } else if (isShortLandscape) {
+    // Cover the unobstructed landscape stage window so shelves, counter, Chris, Sade, and door all stay framed
+    if (baseH < availH) {
+      baseH = availH;
+      baseW = availH * aspect;
+    }
+  } else {
+    // Desktop full-bleed cover
+    if (baseH < availH) {
+      baseH = availH;
+      baseW = availH * aspect;
+    }
+  }
+
+  const drawW = baseW * zoom;
+  const drawH = baseH * zoom;
+  const targetX = safeLeft + availW * 0.5 - panU * drawW;
+  const targetY = safeTop + availH * 0.5 - panV * drawH;
+
+  let x: number;
+  if (drawW >= availW) {
+    const minX = safeLeft + availW - drawW;
+    const maxX = safeLeft;
+    x = Math.min(maxX, Math.max(minX, targetX));
+  } else {
+    x = safeLeft + (availW - drawW) * 0.5;
+  }
+
+  let y: number;
+  if (drawH >= availH) {
+    const minY = safeTop + availH - drawH;
+    const maxY = safeTop;
+    y = Math.min(maxY, Math.max(minY, targetY));
+  } else {
+    y = safeTop + (availH - drawH) * 0.5;
+  }
+
+  return { x, y, w: drawW, h: drawH };
+}
+
 export interface StageUpdateOpts {
   dayProgress: number;
   rainy: boolean;
@@ -302,6 +400,8 @@ export interface StageUpdateOpts {
   playerCarriedCount: number;
   playerSprinting: boolean;
   camZoomMode: 'diorama' | 'closeup';
+  /** Unobstructed stage margins so mobile portrait decks and landscape side panels never cover the shop. */
+  viewportInsets?: StageViewportInsets;
   /** True during Morning Prep before lifting Auntie Joke's iron shutter. */
   shutterClosed?: boolean;
   /** True once GreenCross opens across Bode Thomas on Day 4. */
@@ -473,8 +573,9 @@ export class IllustratedStage {
   }
 
   public resize(): void {
-    const w = Math.max(320, window.innerWidth || 1280);
-    const h = Math.max(240, window.innerHeight || 720);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const w = Math.max(320, Math.round(vv?.width || this.canvas.parentElement?.clientWidth || window.innerWidth || 1280));
+    const h = Math.max(240, Math.round(vv?.height || this.canvas.parentElement?.clientHeight || window.innerHeight || 720));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
@@ -873,10 +974,21 @@ export class IllustratedStage {
       s.phase = (s.phase + dt * 0.75) % 1;
     }
 
+    const cwNow = this.canvas.clientWidth || window.innerWidth || 1280;
+    const chNow = this.canvas.clientHeight || window.innerHeight || 720;
+    const isPortraitNow = cwNow <= 640 && chNow > cwNow;
     const targetZoom = opts.camZoomMode === 'closeup' ? 1.32 : 1.0;
     const pUV = roomToUV(this.player.gx, this.player.gy);
-    const targetPanU = opts.camZoomMode === 'closeup' ? Math.max(0.28, Math.min(0.72, pUV.u)) : 0.5;
-    const targetPanV = opts.camZoomMode === 'closeup' ? Math.max(0.32, Math.min(0.72, pUV.v - 0.06)) : 0.5;
+    const targetPanU =
+      opts.camZoomMode === 'closeup'
+        ? Math.max(0.28, Math.min(0.72, pUV.u))
+        : isPortraitNow
+          ? Math.max(0.40, Math.min(0.62, 0.50 + (pUV.u - 0.50) * 0.45))
+          : 0.5;
+    const targetPanV =
+      opts.camZoomMode === 'closeup'
+        ? Math.max(0.32, Math.min(0.72, pUV.v - 0.06))
+        : 0.52;
     this.zoomCurrent += (targetZoom - this.zoomCurrent) * Math.min(1, dt * 5);
     this.panU += (targetPanU - this.panU) * Math.min(1, dt * 5);
     this.panV += (targetPanV - this.panV) * Math.min(1, dt * 5);
@@ -890,26 +1002,27 @@ export class IllustratedStage {
     const ch = this.canvas.clientHeight || window.innerHeight || 720;
 
     ctx.clearRect(0, 0, cw, ch);
-    ctx.fillStyle = '#2d2621';
+    ctx.fillStyle = '#1b140f';
     ctx.fillRect(0, 0, cw, ch);
 
     const bg = this.imgs.get('diorama');
     if (!bg || !bg.complete || bg.naturalWidth === 0) return;
 
     const aspect = bg.naturalWidth / bg.naturalHeight;
-    let baseW = cw;
-    let baseH = cw / aspect;
-    if (baseH < ch) {
-      baseH = ch;
-      baseW = ch * aspect;
-    }
-    const drawW = baseW * this.zoomCurrent;
-    const drawH = baseH * this.zoomCurrent;
-    const drawX = cw * 0.5 - this.panU * drawW;
-    const drawY = ch * 0.5 - this.panV * drawH;
-    const clampedX = Math.min(0, Math.max(cw - drawW, drawX));
-    const clampedY = Math.min(0, Math.max(ch - drawH, drawY));
-    this.drawRect = { x: clampedX, y: clampedY, w: drawW, h: drawH };
+    const rect = computeStageDrawRect(
+      cw,
+      ch,
+      aspect,
+      this.zoomCurrent,
+      this.panU,
+      this.panV,
+      opts.viewportInsets
+    );
+    const clampedX = rect.x;
+    const clampedY = rect.y;
+    const drawW = rect.w;
+    const drawH = rect.h;
+    this.drawRect = rect;
 
     // === LAYER 0: Studio-Illustrated Empty Pharmacy Diorama ===
     ctx.drawImage(bg, clampedX, clampedY, drawW, drawH);
